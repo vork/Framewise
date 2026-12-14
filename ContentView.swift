@@ -74,83 +74,29 @@ struct ContentView: View {
     @StateObject private var engine = MediaEngine()
     @State private var frameInput: String = ""
     @State private var showHelp = false
+    @State private var scopeLayout = ScopeLayout()
+    @SceneStorage("scopeLayout.v2") private var savedLayout = Data()
+    @State private var dockHeight: CGFloat = 160
     @State private var hostWindow: NSWindow?
 
-    // Floating panel positions (persisted). Offsets are from center of the view.
-    // Split mode: top-left / top-right. Error mode: top-center.
-    @AppStorage("scopesPanelOffsetW") private var scopesPanelOffsetW: Double = 0
-    @AppStorage("scopesPanelOffsetH") private var scopesPanelOffsetH: Double = -150
-    @AppStorage("scopeAPanelOffsetW") private var scopeAPanelOffsetW: Double = -250
-    @AppStorage("scopeAPanelOffsetH") private var scopeAPanelOffsetH: Double = -150
-    @AppStorage("scopeBPanelOffsetW") private var scopeBPanelOffsetW: Double = 250
-    @AppStorage("scopeBPanelOffsetH") private var scopeBPanelOffsetH: Double = -150
-    // Resizable scope panel sizes (persisted)
-    @AppStorage("scopesPanelW") private var scopesPanelW: Double = 480
-    @AppStorage("scopesPanelH") private var scopesPanelH: Double = 300
-    @AppStorage("scopeAPanelW") private var scopeAPanelW: Double = 340
-    @AppStorage("scopeAPanelH") private var scopeAPanelH: Double = 280
-    @AppStorage("scopeBPanelW") private var scopeBPanelW: Double = 340
-    @AppStorage("scopeBPanelH") private var scopeBPanelH: Double = 280
-    // Z-ordering: higher value = on top
-    @State private var scopesZ: Double = 1
-    @State private var scopeAZ: Double = 1
-    @State private var scopeBZ: Double = 1
-    @State private var panelZCounter: Double = 1
-
-    private var scopesPanelOffset: Binding<CGSize> {
-        Binding(get: { CGSize(width: scopesPanelOffsetW, height: scopesPanelOffsetH) },
-                set: { scopesPanelOffsetW = $0.width; scopesPanelOffsetH = $0.height })
-    }
-    private var scopeAPanelOffset: Binding<CGSize> {
-        Binding(get: { CGSize(width: scopeAPanelOffsetW, height: scopeAPanelOffsetH) },
-                set: { scopeAPanelOffsetW = $0.width; scopeAPanelOffsetH = $0.height })
-    }
-    private var scopeBPanelOffset: Binding<CGSize> {
-        Binding(get: { CGSize(width: scopeBPanelOffsetW, height: scopeBPanelOffsetH) },
-                set: { scopeBPanelOffsetW = $0.width; scopeBPanelOffsetH = $0.height })
-    }
-    private var scopesPanelSize: Binding<CGSize> {
-        Binding(get: { CGSize(width: scopesPanelW, height: scopesPanelH) },
-                set: { scopesPanelW = $0.width; scopesPanelH = $0.height })
-    }
-    private var scopeAPanelSize: Binding<CGSize> {
-        Binding(get: { CGSize(width: scopeAPanelW, height: scopeAPanelH) },
-                set: { scopeAPanelW = $0.width; scopeAPanelH = $0.height })
-    }
-    private var scopeBPanelSize: Binding<CGSize> {
-        Binding(get: { CGSize(width: scopeBPanelW, height: scopeBPanelH) },
-                set: { scopeBPanelW = $0.width; scopeBPanelH = $0.height })
-    }
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
                 MetalComparisonView(engine: engine)
 
-                // Media name overlays
-                VStack {
-                    HStack(alignment: .top) {
-                        if let name = engine.mediaNameA {
-                            mediaLabel(name, color: Theme.sideA) {
-                                engine.unloadMedia(side: .a)
-                            }
-                            .padding(.leading, 12)
-                            .padding(.top, 10)
+                if engine.hasMediaA || engine.hasMediaB {
+                    VStack {
+                        HStack(spacing: engine.blinkActive ? 100 : 12) {
+                            mediaLabel(.a, name: engine.mediaNameA)
+                            Spacer(minLength: 0)
+                            mediaLabel(.b, name: engine.mediaNameB)
                         }
+                        .padding(14)
                         Spacer()
-                        if let name = engine.mediaNameB {
-                            mediaLabel(name, color: Theme.sideB) {
-                                engine.unloadMedia(side: .b)
-                            }
-                            .padding(.trailing, 12)
-                            .padding(.top, 10)
-                        }
                     }
-                    Spacer()
-                }
-
-                // Empty state
-                if !engine.hasMediaA && !engine.hasMediaB {
+                } else {
                     emptyStateView
                 }
 
@@ -165,85 +111,23 @@ struct ContentView: View {
                     .transition(.opacity)
                 }
 
-                // Pixel hover readout (bottom). Suppress when zoomed in far
-                // enough that the in-shader per-pixel value overlay is on, so
-                // the user never sees both readouts at once.
-                GeometryReader { proxy in
-                    let overlayActive = engine.inShaderTextOverlayActive(viewSize: proxy.size)
-                    if !overlayActive,
-                       (engine.hoverSampleA != nil || engine.hoverSampleB != nil) {
-                        VStack {
-                            Spacer()
-                            pixelReadout
-                                .padding(.horizontal, 12)
-                                .padding(.bottom, 10)
-                        }
-                        .frame(width: proxy.size.width, height: proxy.size.height)
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
-                    }
-                }
-                .allowsHitTesting(false)
-
-                // Help overlay
-                if showHelp {
-                    helpOverlay
-                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay {
-                if engine.scopesOpen && (engine.hasMediaA || engine.hasMediaB) {
-                    if engine.displayMode != .error && engine.hasMediaA && engine.hasMediaB {
-                        ResizableFloatingPanel(offset: scopeAPanelOffset, panelSize: scopeAPanelSize,
-                                              minSize: CGSize(width: 180, height: 140),
-                                              onDrag: { bringToFront(.scopeA) }) { size in
-                            SingleScopePanel(engine: engine, side: .a, panelSize: size)
-                        }
-                        .zIndex(scopeAZ)
-                        .transition(.opacity)
-
-                        ResizableFloatingPanel(offset: scopeBPanelOffset, panelSize: scopeBPanelSize,
-                                              minSize: CGSize(width: 180, height: 140),
-                                              onDrag: { bringToFront(.scopeB) }) { size in
-                            SingleScopePanel(engine: engine, side: .b, panelSize: size)
-                        }
-                        .zIndex(scopeBZ)
-                        .transition(.opacity)
-                    } else {
-                        ResizableFloatingPanel(offset: scopesPanelOffset, panelSize: scopesPanelSize,
-                                              minSize: CGSize(width: 280, height: 180),
-                                              onDrag: { bringToFront(.scopes) }) { _ in
-                            ScopesPanel(engine: engine)
-                        }
-                        .zIndex(scopesZ)
-                        .transition(.opacity)
-                    }
-                }
-
-            }
-            .overlay(alignment: .bottom) {
-                VStack(spacing: 6) {
-                    if engine.explorerOpen && engine.hasMediaA && engine.hasMediaB {
-                        ExplorerPanel(engine: engine)
-                            .background(Theme.panel.opacity(0.78))
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border, lineWidth: 1))
-                            .padding(.horizontal, 16)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                    if engine.temporalOpen && engine.hasMediaA && engine.hasMediaB && engine.hasTimeline {
-                        TemporalStrip(engine: engine)
-                            .background(Theme.panel.opacity(0.78))
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border, lineWidth: 1))
-                            .padding(.horizontal, 16)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                }
-                .padding(.bottom, 8)
+                if engine.hasMediaA || engine.hasMediaB { inspectionOverlay }
             }
 
-            controlsBar
+            if engine.hasMediaA || engine.hasMediaB { controlsBar }
+        }
+        .frame(minWidth: 640, minHeight: 520)
+        .overlay { if showHelp { helpOverlay } }
+        .alert("Unable to load media", isPresented: Binding(
+            get: { engine.loadError != nil },
+            set: { if !$0 { engine.loadError = nil } }
+        )) {
+            Button("OK") { engine.loadError = nil }
+        } message: {
+            Text(engine.loadError ?? "")
         }
         .animation(.easeInOut(duration: 0.18), value: engine.scopesOpen)
         .animation(.easeInOut(duration: 0.18), value: engine.explorerOpen)
@@ -257,7 +141,15 @@ struct ContentView: View {
         .background(WindowAccessor(window: $hostWindow))
         // Register this engine with the URLRouter so files opened from
         // Finder, the Dock, or `open` reach the front-most window.
-        .onAppear { URLRouter.shared.register(engine: engine) }
+        .onAppear {
+            URLRouter.shared.register(engine: engine)
+            if let restored = try? JSONDecoder().decode(ScopeLayout.self, from: savedLayout) {
+                scopeLayout = restored
+            }
+        }
+        .onChange(of: scopeLayout) {
+            savedLayout = (try? JSONEncoder().encode(scopeLayout)) ?? Data()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
             if let win = note.object as? NSWindow, win === hostWindow {
                 URLRouter.shared.register(engine: engine)
@@ -331,9 +223,6 @@ struct ContentView: View {
         .onKeyPress("x") {
             if engine.hasMediaA && engine.hasMediaB {
                 engine.explorerOpen.toggle()
-                if engine.explorerOpen && engine.analysisResult == nil {
-                    engine.runAnalysis()
-                }
             }
             return .handled
         }
@@ -348,29 +237,39 @@ struct ContentView: View {
 
     // MARK: - Media Label
 
-    func mediaLabel(_ name: String, color: Color, onClose: @escaping () -> Void) -> some View {
-        HStack(spacing: 6) {
-            Circle().fill(color).frame(width: 8, height: 8)
-            Text(name).lineLimit(1).truncationMode(.middle)
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.6))
-                    .frame(width: 16, height: 16)
-                    .background(.white.opacity(0.15), in: Circle())
+    private func mediaLabel(_ side: MediaSide, name: String?) -> some View {
+        let letter = side == .a ? "A" : "B"
+        let color = side == .a ? Theme.sideA : Theme.sideB
+        return HStack(spacing: 8) {
+            Button { openFile(for: side) } label: {
+                HStack(spacing: 8) {
+                    Text(letter)
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .foregroundStyle(Theme.bg)
+                        .frame(width: 21, height: 21)
+                        .background(color, in: Circle())
+                    Text(name ?? "Open \(letter)")
+                        .lineLimit(1).truncationMode(.middle)
+                    if name == nil { Image(systemName: "plus") }
+                }
+                .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
+            .help(name.map { "\($0) — Click to replace \(letter)" } ?? "Open \(letter)")
+            if name != nil {
+                Button { engine.unloadMedia(side: side) } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16)).foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                }
+                .help("Close \(letter)")
+                .accessibilityLabel("Close \(letter)")
+            }
         }
-        .font(.system(size: 12, weight: .medium, design: .monospaced))
-        .foregroundStyle(.white)
-        .padding(.leading, 10)
-        .padding(.trailing, 6)
-        .padding(.vertical, 5)
-        .background(Theme.panel.opacity(0.82), in: RoundedRectangle(cornerRadius: 7))
-        .overlay(
-            RoundedRectangle(cornerRadius: 7)
-                .stroke(Theme.border, lineWidth: 1)
-        )
+        .font(.system(size: 12, weight: .medium))
+        .buttonStyle(.plain)
+        .padding(.leading, 7).padding(.trailing, name == nil ? 14 : 7)
+        .padding(.vertical, 7)
+        .inspectionSurface()
     }
 
     // MARK: - Blink Badge
@@ -405,30 +304,28 @@ struct ContentView: View {
         // we report A's coords (it's the reference for aspect anyway).
         let coord: CGPoint? = a?.pixel ?? b?.pixel
 
-        return HStack(spacing: 14) {
-            if let s = a {
-                sampleChip(label: "A", color: Theme.sideA, sample: s)
-            }
-            if let s = b {
-                sampleChip(label: "B", color: Theme.sideB, sample: s)
-            }
-            if let sa = a, let sb = b {
-                deltaChip(a: sa, b: sb)
-            }
-            Spacer(minLength: 8)
+        let samples = HStack(spacing: 12) {
+            if let a { sampleChip(label: "A", color: Theme.sideA, sample: a) }
+            if let b { sampleChip(label: "B", color: Theme.sideB, sample: b) }
+        }
+        let details = HStack(spacing: 12) {
+            if let a, let b { deltaChip(a: a, b: b) }
+            Spacer(minLength: 4)
             if let p = coord {
-                Text("x: \(Int(p.x))  y: \(Int(p.y))")
+                Text("x \(Int(p.x))  y \(Int(p.y))")
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.8))
             }
         }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { samples; details }
+            VStack(alignment: .leading, spacing: 5) { samples; details }
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .background(Theme.panel.opacity(0.82), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Theme.border, lineWidth: 1)
-        )
+        .inspectionSurface(radius: 14)
     }
 
     private func sampleChip(label: String, color: Color, sample: MediaEngine.PixelSample) -> some View {
@@ -484,29 +381,49 @@ struct ContentView: View {
     // MARK: - Empty State
 
     var emptyStateView: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "film.stack")
-                .font(.system(size: 48, weight: .thin))
-                .foregroundStyle(.secondary)
-            Text("Open or drag-and-drop two videos or images to compare")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(.secondary)
-            Text("Drop on the left half for A, the right half for B  ·  drop a folder or many frames for a sequence  ·  HDR EXR / HDR HEIC supported")
-                .font(.system(size: 12))
-                .foregroundStyle(.tertiary)
-            HStack(spacing: 12) {
-                Button { openFile(for: .a) } label: {
-                    Label("Open A", systemImage: "a.square.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                }
-                Button { openFile(for: .b) } label: {
-                    Label("Open B", systemImage: "b.square.fill")
-                        .font(.system(size: 13, weight: .semibold))
+        ZStack {
+            // Leave the Metal view reachable for file drops on either half.
+            HStack(spacing: 0) {
+                ForEach([Theme.sideA, Theme.sideB], id: \.self) { color in
+                    RadialGradient(colors: [color.opacity(0.12), .clear], center: .center,
+                                   startRadius: 0, endRadius: 360)
                 }
             }
-            .buttonStyle(BrandButtonStyle())
-            .padding(.top, 4)
+            .allowsHitTesting(false)
+
+            VStack(spacing: 10) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable().frame(width: 88, height: 88)
+                Text("Framewise")
+                    .font(.system(size: 32, weight: .bold, design: .rounded))
+                Text("Compare videos, images, or frame sequences")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 16) {
+                    openButton(.a)
+                    openButton(.b)
+                }
+                .padding(.vertical, 16)
+                Text("Drop files or a folder on the left for A or the right for B")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
         }
+        .overlay(alignment: .bottomTrailing) {
+            helpButton.padding(16)
+        }
+    }
+
+    private func openButton(_ side: MediaSide) -> some View {
+        Button { openFile(for: side) } label: {
+            Label(side == .a ? "Open A" : "Open B", systemImage: "folder")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(side == .a ? Theme.sideA : Theme.sideB)
+                .frame(width: 132, height: 42)
+                .contentShape(Capsule())
+                .controlSurface(radius: 21)
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Help Overlay
@@ -542,18 +459,20 @@ struct ContentView: View {
                             ("Space", "Play / Pause"),
                             ("\u{2190} \u{2192}", "Step back / forward one frame"),
                             ("Home / End", "Go to start / end"),
+                            ("Color strip", "Hover for time, click or drag to seek. Colors follow the longest clip (A on ties)."),
+                            ("Right-click", "Choose Dominant Hue or Whole Frame Mean on the color strip."),
                         ])
 
                         shortcutSection("View", shortcuts: [
                             ("\u{2191} \u{2193}", "Zoom in / out"),
                             ("1  2  4  8", "Zoom presets"),
-                            ("R", "Reset zoom & pan"),
+                            ("R", "Reset zoom, pan, exposure, and gamma"),
                             ("Drag", "Pan (when zoomed in)"),
                             ("Scroll / Pinch", "Zoom at cursor"),
                         ])
 
                         shortcutSection("Comparison", shortcuts: [
-                            ("E", "Toggle Split / Error mode"),
+                            ("E", "Cycle Split / Blink / Error modes"),
                             ("B", "Blink \u{2014} swap A\u{2194}B in place (works during playback)"),
                             ("M", "Cycle error metric"),
                             ("F", "Cycle visualization mode"),
@@ -562,11 +481,12 @@ struct ContentView: View {
 
                         shortcutSection("Channels & Playback", shortcuts: [
                             ("C", "Cycle channel isolation (RGB / R / G / B / A / Luma)"),
-                            ("S", "Scopes — histogram / waveform / vectorscope"),
+                            ("S", "Show or hide scopes"),
+                            ("Move scopes", "Drag the plot or use the up/down button. Drag a corner to resize. ↺ resets both."),
                             ("T", "Error over time — per-frame metric graph"),
                             ("I  /  O", "Set loop in / out point"),
                             ("L", "Toggle segment loop"),
-                            ("Options", "Clipping & gamut warnings, speed, A/B offset, seq fps"),
+                            ("Options", "Warnings, speed, B offset, sequence fps, and timeline colors"),
                         ])
 
                         shortcutSection("Exposure & Gamma", shortcuts: [
@@ -602,20 +522,10 @@ struct ContentView: View {
                     .padding(.vertical, 16)
                 }
             }
-            .frame(width: 420, height: 480)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14)
-                    .stroke(Theme.border, lineWidth: 1)
-            )
-            .overlay(alignment: .top) {
-                // Brand hairline along the top edge.
-                Theme.brand
-                    .frame(height: 3)
-                    .clipShape(
-                        .rect(topLeadingRadius: 14, topTrailingRadius: 14)
-                    )
-            }
+            .frame(width: 460)
+            .frame(maxHeight: 520)
+            .controlSurface(radius: 22)
+            .padding(16)
             .shadow(color: .black.opacity(0.55), radius: 30)
         }
     }
@@ -651,258 +561,261 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Floating panel helpers
+    // Reserve fixed space for the readout even while hovering a scope. Its
+    // appearance must never move a control out from under the pointer.
+    private var inspectionOverlay: some View {
+        GeometryReader { proxy in
+            let pixels = CGSize(width: proxy.size.width * displayScale,
+                                height: proxy.size.height * displayScale)
+            let dockOpen = engine.hasMediaA && engine.hasMediaB &&
+                (engine.explorerOpen || (engine.temporalOpen && engine.hasTimeline))
+            VStack(spacing: 6) {
+                ZStack(alignment: .bottom) {
+                    if engine.scopesOpen {
+                        ScopeWorkspace(engine: engine, layout: $scopeLayout)
+                            .padding(.top, 56)
+                            .padding(.bottom, proxy.size.width < 1050 ? 62 : 40)
+                    }
+                    if !engine.inShaderTextOverlayActive(viewSize: pixels),
+                       engine.hoverSampleA != nil || engine.hoverSampleB != nil {
+                        pixelReadout
+                            .allowsHitTesting(false)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                if dockOpen {
+                    ScrollView {
+                        analysisDock
+                            .fixedSize(horizontal: false, vertical: true)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                                dockHeight = $0
+                            }
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: min(dockHeight, max(80, proxy.size.height - (engine.scopesOpen ? 258 : 130))))
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
+        }
+    }
 
-    private enum PanelID { case scopes, scopeA, scopeB }
-
-    private func bringToFront(_ panel: PanelID) {
-        panelZCounter += 1
-        switch panel {
-        case .scopes: scopesZ = panelZCounter
-        case .scopeA: scopeAZ = panelZCounter
-        case .scopeB: scopeBZ = panelZCounter
+    private var analysisDock: some View {
+        VStack(spacing: 6) {
+            if engine.explorerOpen {
+                ExplorerPanel(engine: engine).inspectionSurface()
+            }
+            if engine.temporalOpen && engine.hasTimeline {
+                TemporalStrip(engine: engine).inspectionSurface()
+            }
         }
     }
 
     // MARK: - Controls Bar
 
     var controlsBar: some View {
-        VStack(spacing: 0) {
-            // Timeline (shown for videos and image sequences)
+        VStack(spacing: 6) {
             if engine.hasTimeline {
-                HStack(spacing: 10) {
-                    Text(engine.currentTimeString)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 80, alignment: .trailing)
-
-                    Slider(
-                        value: Binding(
-                            get: { engine.seekPosition },
-                            set: { engine.seekToPosition($0) }
-                        ),
-                        in: 0...1
-                    )
-                    .controlSize(.small)
-
-                    Text(engine.durationString)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 80, alignment: .leading)
-                }
-                .padding(.horizontal, 12)
-                .padding(.top, 6)
-                .padding(.bottom, 2)
+                ColorTimeline(engine: engine)
+                    .padding(.horizontal, 4)
+                    .zIndex(1)
             }
-
-            // Transport + controls
-            HStack(spacing: 6) {
-                compactButton("Open A", icon: "a.square.fill", color: Theme.sideA) { openFile(for: .a) }
-                compactButton("Open B", icon: "b.square.fill", color: Theme.sideB) { openFile(for: .b) }
-
-                Spacer().frame(width: 4)
-
-                if engine.hasTimeline {
-                    Group {
-                        iconButton("backward.end.fill") { engine.seekToStart() }
-                        iconButton("backward.frame.fill") { engine.stepBackward() }
-                        iconButton(engine.isPlaying ? "pause.fill" : "play.fill", size: 16) {
-                            engine.togglePlayPause()
-                        }
-                        iconButton("forward.frame.fill") { engine.stepForward() }
-                        iconButton("forward.end.fill") { engine.seekToEnd() }
-                    }
-
-                    Spacer().frame(width: 4)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    transport
+                    Spacer(minLength: 0)
+                    comparisonControls
+                    toneControls
+                    Spacer(minLength: 0)
+                    viewTools
                 }
-
-                errorControls
-
-                Spacer()
-
-                if engine.hasTimeline {
-                    HStack(spacing: 4) {
-                        Text("Frame")
-                            .foregroundStyle(.tertiary)
-                        Text("\(engine.currentFrame)")
-                            .foregroundStyle(.secondary)
-                    }
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-
-                    TextField("Go to", text: $frameInput)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 11, design: .monospaced))
-                        .frame(width: 55)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(Theme.panel2, in: RoundedRectangle(cornerRadius: 4))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4)
-                                .stroke(Theme.border, lineWidth: 1)
-                        )
-                        .onSubmit {
-                            if let frame = Int(frameInput) {
-                                engine.seekToFrame(frame)
-                                frameInput = ""
-                            }
-                        }
-
-                    Spacer().frame(width: 4)
+                VStack(spacing: 8) {
+                    HStack { transport; Spacer(); viewTools }
+                    HStack { comparisonControls; Spacer(); toneControls }
                 }
-
-                // Zoom
-                HStack(spacing: 4) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.tertiary)
-                        .font(.system(size: 10))
-                    Text("\(engine.zoom, specifier: engine.zoom >= 10 ? "%.0f" : "%.1f")x")
-                        .foregroundStyle(.secondary)
+                VStack(spacing: 8) {
+                    HStack { transport; Spacer(); viewTools }
+                    comparisonControls
+                    toneControls
                 }
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-
-                if engine.hasMediaA || engine.hasMediaB {
-                    Button { engine.toggleScopes() } label: {
-                        Image(systemName: "waveform")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Theme.text.opacity(0.85))
-                            .frame(width: 24, height: 22)
-                    }
-                    .buttonStyle(GhostButtonStyle(active: engine.scopesOpen))
-                    .help("Scopes — histogram / waveform / vectorscope (S)")
-
-                    if engine.hasMediaA && engine.hasMediaB && engine.hasTimeline {
-                        Button { engine.toggleTemporal() } label: {
-                            Image(systemName: "chart.xyaxis.line")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(Theme.text.opacity(0.85))
-                                .frame(width: 24, height: 22)
-                        }
-                        .buttonStyle(GhostButtonStyle(active: engine.temporalOpen))
-                        .help("Error over time — per-frame metric graph (T)")
-                    }
-
-                    ViewOptionsButton(engine: engine)
-                }
-
-                iconButton("arrow.up.left.and.arrow.down.right") {
-                    engine.resetView()
-                }
-                .help("Reset view (R)")
-
-                iconButton("questionmark.circle") {
-                    showHelp.toggle()
-                }
-                .help("Keyboard shortcuts (?)")
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
         }
-        .background(
-            Theme.panelSheen
-                .overlay(alignment: .top) {
-                    Rectangle().fill(Theme.border).frame(height: 1)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .controlSurface(radius: 22)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+        .padding(.top, 6)
+    }
+
+    @ViewBuilder
+    private var transport: some View {
+        if engine.hasTimeline {
+            HStack(spacing: 5) {
+                iconButton("backward.end.fill") { engine.seekToStart() }
+                    .accessibilityLabel("Go to start")
+                    .help("Go to start (Home)")
+                iconButton("backward.frame.fill") { engine.stepBackward() }
+                    .help("Previous frame (←)")
+                Button { engine.togglePlayPause() } label: {
+                    Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Theme.bg)
+                        .frame(width: 34, height: 34)
+                        .background(Theme.text, in: Circle())
                 }
-        )
+                .buttonStyle(.plain)
+                .help(engine.isPlaying ? "Pause (Space)" : "Play (Space)")
+                iconButton("forward.frame.fill") { engine.stepForward() }
+                    .help("Next frame (→)")
+                iconButton("forward.end.fill") { engine.seekToEnd() }
+                    .accessibilityLabel("Go to end")
+                    .help("Go to end (End)")
+
+                HStack(spacing: 6) {
+                    Text("Frame").foregroundStyle(.secondary)
+                    TextField("Frame number", text: $frameInput,
+                              prompt: Text("\(engine.currentFrame)").foregroundColor(Theme.text))
+                        .textFieldStyle(.plain)
+                        .frame(width: 62)
+                        .onSubmit {
+                            if let frame = Int(frameInput) { engine.seekToFrame(frame) }
+                            frameInput = ""
+                            hostWindow?.makeFirstResponder(nil)
+                        }
+                        .help("Enter a frame number and press Return")
+                }
+                .font(.system(size: 12, design: .monospaced))
+                .padding(.horizontal, 9).padding(.vertical, 6)
+                .background(.black.opacity(0.25), in: Capsule())
+            }
+            .fixedSize()
+        }
+    }
+
+    private var viewTools: some View {
+        HStack(spacing: 6) {
+            Button { engine.resetView() } label: {
+                Label("\(engine.zoom, specifier: engine.zoom >= 10 ? "%.0f" : "%.1f")×", systemImage: "magnifyingglass")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .padding(6)
+            }
+            .buttonStyle(IconButtonStyle())
+            .help("Reset view (R)")
+
+            Button { engine.toggleScopes() } label: {
+                Image(systemName: "waveform").frame(width: 20, height: 22)
+            }
+            .buttonStyle(GhostButtonStyle(active: engine.scopesOpen))
+            .help("Scopes — histogram / waveform / vectorscope (S)")
+
+            if engine.hasMediaA && engine.hasMediaB && engine.hasTimeline {
+                Button { engine.toggleTemporal() } label: {
+                    Image(systemName: "chart.xyaxis.line").frame(width: 20, height: 22)
+                }
+                .buttonStyle(GhostButtonStyle(active: engine.temporalOpen))
+                .help("Error over time (T)")
+            }
+            ViewOptionsButton(engine: engine)
+            helpButton
+        }
+        .fixedSize()
+    }
+
+    private var helpButton: some View {
+        iconButton("questionmark.circle", size: 15) { showHelp.toggle() }
+            .help("Keyboard shortcuts (?)")
     }
 
     // MARK: - Error Controls
 
     @ViewBuilder
-    var errorControls: some View {
-        // Mode toggle: require both videos
+    private var comparisonControls: some View {
         if engine.hasMediaA && engine.hasMediaB {
-            Picker("", selection: $engine.displayMode) {
-                ForEach(DisplayMode.allCases, id: \.self) { mode in
-                    Label(mode.label, systemImage: mode.icon).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 190)
-            .help("Display mode: Split / Blink / Error (E to cycle)")
-
-            // Error metric picker: always visible when both sides are loaded.
-            // In split mode the picker still matters because the hover readout
-            // and per-pixel value overlay display the chosen metric.
-            Divider().frame(height: 16)
-
-            Picker("Metric", selection: $engine.errorMetric) {
-                ForEach(ErrorMetric.allCases, id: \.self) { m in
-                    Text(m.label).tag(m)
-                }
-            }
-            .frame(width: 140)
-            .help("Error metric (M to cycle) — drives both error-mode rendering and the hover/value readouts")
-
-            // Explorer toggle — surfaces top-error regions by category.
-            // Only meaningful with both sides loaded; disabled otherwise so
-            // the persisted explorerOpen flag isn't silently toggled.
-            Divider().frame(height: 16)
-            let canExplore = engine.hasMediaA && engine.hasMediaB
-            Button {
-                engine.explorerOpen.toggle()
-                if engine.explorerOpen && engine.analysisResult == nil {
-                    engine.runAnalysis()
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "scope")
-                    Text("Explore")
-                }
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(canExplore ? Theme.text.opacity(0.9) : Theme.muted.opacity(0.6))
-            }
-            .buttonStyle(GhostButtonStyle(active: engine.explorerOpen && canExplore))
-            .disabled(!canExplore)
-            .help(canExplore
-                  ? "Toggle HDR error exploration (X)"
-                  : "Load both A and B to enable error exploration")
+            HStack(spacing: 10) { comparisonOptions }.fixedSize()
         }
+    }
 
+    @ViewBuilder
+    private var comparisonOptions: some View {
+        Picker("", selection: $engine.displayMode) {
+            ForEach(DisplayMode.allCases, id: \.self) { mode in
+                Label(mode.label, systemImage: mode.icon).tag(mode)
+            }
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 190)
+        .help("Display mode: Split / Blink / Error (E to cycle)")
+
+        // Error metric picker: always visible when both sides are loaded.
+        // In split mode the picker still matters because the hover readout
+        // and per-pixel value overlay display the chosen metric.
+        Divider().frame(height: 16)
+
+        Picker("Metric", selection: $engine.errorMetric) {
+            ForEach(ErrorMetric.allCases, id: \.self) { m in
+                Text(m.label).tag(m)
+            }
+        }
+        .frame(width: 157)
+        .help("Error metric (M to cycle) — drives both error-mode rendering and the hover/value readouts")
+
+        Button { engine.explorerOpen.toggle() } label: {
+            Label("Explore", systemImage: "scope")
+                .font(.system(size: 12, weight: .medium))
+                .frame(height: 22)
+        }
+        .buttonStyle(GhostButtonStyle(active: engine.explorerOpen))
+        .help("Toggle HDR error exploration (X)")
+    }
+
+    private var toneControls: some View {
+        HStack(spacing: 8) { toneOptions }.fixedSize()
+    }
+
+    @ViewBuilder
+    private var toneOptions: some View {
         // Visualization mode + per-operator inline params.
         // Modes with a single knob (gamma, reinhard) get an inline slider so
         // the popover gear only appears for the multi-knob piecewise mode.
-        if engine.hasMediaA || engine.hasMediaB {
-            Picker("Vis", selection: $engine.tonemapMode) {
-                ForEach(TonemapMode.orderedCases, id: \.self) { m in
-                    Text(m.label).tag(m)
-                }
-            }
-            .frame(width: 120)
-            .help("Visualization mode (F to cycle)")
-
-            switch engine.tonemapMode {
-            case .gamma:
-                inlineSlider(label: "γ",
-                             value: $engine.gamma,
-                             range: 0.1...5.0,
-                             step: 0.1,
-                             format: "%.1f",
-                             width: 60)
-            case .reinhard:
-                inlineSlider(label: "Wp",
-                             value: $engine.reinhardWhitepoint,
-                             range: 0.1...16.0,
-                             step: 0.1,
-                             format: "%.1f",
-                             width: 60)
-            case .piecewise:
-                TonemapSettingsButton(engine: engine)
-            case .linear, .aces, .filmic, .falseColor, .positiveNegative:
-                EmptyView()
+        Picker("Tone", selection: $engine.tonemapMode) {
+            ForEach(TonemapMode.orderedCases, id: \.self) { m in
+                Text(m.label).tag(m)
             }
         }
+        .frame(width: 146)
+        .help("Visualization mode (F to cycle)")
 
-        // Exposure (applies pre-tonemap to every operator).
-        if engine.hasMediaA || engine.hasMediaB {
-            Divider().frame(height: 16)
-
-            inlineSlider(label: "EV",
-                         value: $engine.exposure,
-                         range: -10...10,
+        switch engine.tonemapMode {
+        case .gamma:
+            inlineSlider(label: "γ",
+                         value: $engine.gamma,
+                         range: 0.1...5.0,
                          step: 0.1,
-                         format: "%+.1f",
-                         width: 70)
+                         format: "%.1f",
+                         width: 60)
+        case .reinhard:
+            inlineSlider(label: "Wp",
+                         value: $engine.reinhardWhitepoint,
+                         range: 0.1...16.0,
+                         step: 0.1,
+                         format: "%.1f",
+                         width: 60)
+        case .piecewise:
+            TonemapSettingsButton(engine: engine)
+        case .linear, .aces, .filmic, .falseColor, .positiveNegative:
+            EmptyView()
         }
+
+        // Exposure applies before tone mapping.
+        Divider().frame(height: 16)
+
+        inlineSlider(label: "EV",
+                     value: $engine.exposure,
+                     range: -10...10,
+                     step: 0.1,
+                     format: "%+.1f",
+                     width: 70)
     }
 
     // MARK: - Button Helpers
@@ -919,13 +832,14 @@ struct ContentView: View {
         HStack(spacing: 3) {
             Text(label)
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(Theme.text.opacity(0.8))
             Text(String(format: format, value.wrappedValue))
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .frame(width: 28, alignment: .trailing)
+                .foregroundStyle(Theme.text)
+                .frame(width: 38, alignment: .trailing)
         }
         Slider(value: value, in: range, step: step)
+            .accessibilityLabel(label == "EV" ? "Exposure" : (label == "γ" ? "Gamma" : "White point"))
             .frame(width: width)
             .controlSize(.mini)
     }
@@ -939,19 +853,6 @@ struct ContentView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(IconButtonStyle())
-    }
-
-    func compactButton(_ label: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .foregroundStyle(color)
-                Text(label)
-            }
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(Theme.text.opacity(0.9))
-        }
-        .buttonStyle(GhostButtonStyle())
     }
 
     // MARK: - File Open
@@ -982,106 +883,6 @@ struct ContentView: View {
             }
         }
         return types
-    }
-}
-
-// MARK: - Floating Panel
-
-/// A draggable overlay container that wraps any panel content. Position is
-/// tracked with an offset-based DragGesture so the panel moves smoothly from
-/// wherever it was last placed. Use `onDrag` to notify the parent for z-ordering.
-private struct FloatingPanel<Content: View>: View {
-    @Binding var offset: CGSize
-    var onDrag: () -> Void = {}
-    @ViewBuilder var content: Content
-
-    @State private var dragStart: CGSize = .zero
-
-    var body: some View {
-        content
-            .background(Theme.panel.opacity(0.78))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border, lineWidth: 1))
-            .shadow(color: .black.opacity(0.4), radius: 8, y: 4)
-            .offset(offset)
-            .gesture(
-                DragGesture()
-                    .onChanged { value in
-                        offset = CGSize(
-                            width: dragStart.width + value.translation.width,
-                            height: dragStart.height + value.translation.height
-                        )
-                        onDrag()
-                    }
-                    .onEnded { _ in
-                        dragStart = offset
-                    }
-            )
-            .onAppear { dragStart = offset }
-    }
-}
-
-/// Draggable + resizable floating panel. The content receives the current
-/// panel size so it can adapt its layout. A small grip handle in the bottom-
-/// right corner drives the resize gesture.
-private struct ResizableFloatingPanel<Content: View>: View {
-    @Binding var offset: CGSize
-    @Binding var panelSize: CGSize
-    var minSize: CGSize = CGSize(width: 200, height: 150)
-    var onDrag: () -> Void = {}
-    @ViewBuilder var content: (CGSize) -> Content
-
-    @State private var dragStart: CGSize = .zero
-    @State private var resizeStart: CGSize = .zero
-
-    var body: some View {
-        content(panelSize)
-            .frame(width: panelSize.width, height: panelSize.height)
-            .background(Theme.panel.opacity(0.78))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border, lineWidth: 1))
-            .overlay(alignment: .bottomTrailing) { resizeHandle }
-            .shadow(color: .black.opacity(0.4), radius: 8, y: 4)
-            .offset(offset)
-            .gesture(
-                DragGesture()
-                    .onChanged { value in
-                        offset = CGSize(
-                            width: dragStart.width + value.translation.width,
-                            height: dragStart.height + value.translation.height
-                        )
-                        onDrag()
-                    }
-                    .onEnded { _ in
-                        dragStart = offset
-                    }
-            )
-            .onAppear {
-                dragStart = offset
-                resizeStart = panelSize
-            }
-    }
-
-    private var resizeHandle: some View {
-        Image(systemName: "arrow.up.left.and.arrow.down.right")
-            .font(.system(size: 9, weight: .bold))
-            .foregroundStyle(.white.opacity(0.4))
-            .frame(width: 16, height: 16)
-            .contentShape(Rectangle().size(width: 24, height: 24))
-            .gesture(
-                DragGesture()
-                    .onChanged { value in
-                        panelSize = CGSize(
-                            width: max(minSize.width, resizeStart.width + value.translation.width),
-                            height: max(minSize.height, resizeStart.height + value.translation.height)
-                        )
-                        onDrag()
-                    }
-                    .onEnded { _ in
-                        resizeStart = panelSize
-                    }
-            )
-            .padding(4)
     }
 }
 

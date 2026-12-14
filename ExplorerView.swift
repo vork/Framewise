@@ -46,7 +46,7 @@ struct ExplorerPanel: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(.white.opacity(0.6))
-                        .frame(width: 18, height: 18)
+                        .frame(width: 22, height: 22)
                         .background(Theme.panel2, in: Circle())
                         .overlay(Circle().stroke(Theme.border, lineWidth: 1))
                 }
@@ -75,7 +75,7 @@ struct ExplorerPanel: View {
                     }
                     .font(.system(size: 11, weight: .semibold))
                 }
-                .buttonStyle(BrandButtonStyle())
+                .buttonStyle(GhostButtonStyle(active: engine.isAnalyzing))
                 .disabled(!engine.hasMediaA || !engine.hasMediaB
                           || engine.isAnalyzing || engine.isPlaying || engine.isScrubbing)
                 .help("Run tile-based error analysis on the current frame")
@@ -110,7 +110,7 @@ struct ExplorerPanel: View {
         HStack(spacing: 4) {
             Text("Top")
                 .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(Theme.text.opacity(0.72))
             Text(formatPct(engine.explorerTopFraction))
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(.secondary)
@@ -125,6 +125,7 @@ struct ExplorerPanel: View {
             .frame(width: 80)
             .controlSize(.mini)
         }
+        .accessibilityLabel("Top fraction of error regions")
         .help("Fraction of tiles surfaced (0.1% – 50%)")
     }
 
@@ -154,7 +155,7 @@ struct ExplorerPanel: View {
         } else if let result = engine.analysisResult {
             VStack(alignment: .leading, spacing: 0) {
                 statsRow(result.stats)
-                bucketsRow(result.stats.buckets)
+                ScrollView(.horizontal, showsIndicators: false) { bucketsRow(result.stats.buckets) }
                 Divider().opacity(0.15)
                 if engine.topRegions.isEmpty {
                     statusRow(icon: "checkmark.circle",
@@ -205,10 +206,10 @@ struct ExplorerPanel: View {
                              help: "Detail loss / annoyance — higher means better fidelity")
                     statCell("VIF", String(format: "%.4f", vs.vif.reduce(0, +) / 4),
                              help: "Visual Information Fidelity (mean of 4 scales)")
-                    statCell("Motion", String(format: "%.2f", vs.motion),
-                             help: "Temporal complexity — higher means more motion between frames")
-                    statCell("CAMBI", String(format: "%.2f", vs.cambi),
-                             help: "Banding severity (lower is better, 0 = no banding)")
+                    if let cambi = vs.cambi {
+                        statCell("CAMBI", String(format: "%.2f", cambi),
+                                 help: "Banding severity (lower is better, 0 = no banding)")
+                    }
                 }
                 #endif
             }
@@ -227,8 +228,8 @@ struct ExplorerPanel: View {
     private func statCell(_ name: String, _ value: String, help: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(name)
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(.tertiary)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(Theme.text.opacity(0.72))
             Text(value)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.white)
@@ -246,7 +247,7 @@ struct ExplorerPanel: View {
         return HStack(spacing: 8) {
             Text("Error by luminance")
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(Theme.text.opacity(0.72))
             ForEach(buckets) { b in
                 bucketCell(b, maxMAE: maxMAE)
             }
@@ -261,7 +262,7 @@ struct ExplorerPanel: View {
         let coverage = Int((bucket.coverage * 100).rounded())
         return VStack(alignment: .leading, spacing: 2) {
             Text(bucket.label)
-                .font(.system(size: 9, weight: .medium))
+                .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.secondary)
             ZStack(alignment: .leading) {
                 RoundedRectangle(cornerRadius: 2)
@@ -276,10 +277,10 @@ struct ExplorerPanel: View {
                     .font(.system(size: 9, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.8))
                 Text("·")
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Theme.text.opacity(0.72))
                 Text("\(coverage)% px")
                     .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Theme.text.opacity(0.72))
             }
         }
         .help("\(bucket.label)\nMAE \(String(format: "%.4f", bucket.mae))\nRelative \(String(format: "%.3f", bucket.relativeError))\nCoverage \(coverage)%")
@@ -346,13 +347,13 @@ struct ExplorerPanel: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
             .background(
-                RoundedRectangle(cornerRadius: 6)
+                RoundedRectangle(cornerRadius: 11)
                     .fill(isFocused ? AnyShapeStyle(Theme.brandSubtle)
-                                    : AnyShapeStyle(Theme.panel2))
+                                    : AnyShapeStyle(Color.white.opacity(0.06)))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(isFocused ? Theme.accentA : Theme.border,
+                RoundedRectangle(cornerRadius: 11)
+                    .stroke(isFocused ? Theme.accentA : Color.white.opacity(0.12),
                             lineWidth: isFocused ? 1.5 : 1)
             )
         }

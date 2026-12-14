@@ -5,8 +5,8 @@ import SwiftUI
 // Visual language adapted from the sibling project Pixelwise
 // (https://github.com/vork/Pixelwise): a near-black, faintly purple canvas with
 // a signature purple→amber brand gradient, soft panel surfaces, and a single
-// purple accent for selected / active chrome. The A/B side identity stays blue
-// (A) / amber (B) so it never collides with the purple UI accent.
+// purple accent for selected / active chrome. The A/B side identity stays purple
+// (A) / amber (B) throughout the app.
 
 enum Theme {
     // ── Surfaces ────────────────────────────────────────────────────────────
@@ -65,55 +65,12 @@ extension Color {
     }
 }
 
-// MARK: - Primary (gradient) button
-
-/// Filled purple→amber button with a soft brand glow that warms on hover and a
-/// subtle press depression. Used for the headline calls-to-action.
-struct BrandButtonStyle: ButtonStyle {
-    var cornerRadius: CGFloat = 7
-
-    func makeBody(configuration: Configuration) -> some View {
-        BrandBody(configuration: configuration, cornerRadius: cornerRadius)
-    }
-
-    // Renamed off `Body` so it doesn't collide with `ButtonStyle.Body`'s
-    // associated type, which prevented conformance inference.
-    private struct BrandBody: View {
-        let configuration: ButtonStyleConfiguration
-        let cornerRadius: CGFloat
-        @Environment(\.isEnabled) private var isEnabled
-        @State private var hovering = false
-
-        var body: some View {
-            configuration.label
-                .foregroundStyle(Theme.bg)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Theme.brand, in: RoundedRectangle(cornerRadius: cornerRadius))
-                .overlay(
-                    RoundedRectangle(cornerRadius: cornerRadius)
-                        .stroke(Color.white.opacity(0.16), lineWidth: 1)
-                )
-                .shadow(color: Theme.accentA.opacity(isEnabled ? (hovering ? 0.50 : 0.28) : 0),
-                        radius: hovering ? 14 : 8, y: 2)
-                .brightness(configuration.isPressed ? -0.06 : (hovering ? 0.05 : 0))
-                .saturation(isEnabled ? 1 : 0.25)
-                .opacity(isEnabled ? 1 : 0.5)
-                .scaleEffect(configuration.isPressed ? 0.97 : 1)
-                .contentShape(RoundedRectangle(cornerRadius: cornerRadius))
-                .onHover { hovering = isEnabled && $0 }
-                .animation(.easeOut(duration: 0.13), value: hovering)
-                .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
-        }
-    }
-}
-
 // MARK: - Ghost (bordered) button
 
 /// Bordered panel button that lights its edge purple on hover. When `active` is
 /// true it carries the subtle brand wash + purple edge to read as "on".
 struct GhostButtonStyle: ButtonStyle {
-    var cornerRadius: CGFloat = 6
+    var cornerRadius: CGFloat = 12
     var active: Bool = false
 
     func makeBody(configuration: Configuration) -> some View {
@@ -127,11 +84,11 @@ struct GhostButtonStyle: ButtonStyle {
         @State private var hovering = false
 
         private var fill: AnyShapeStyle {
-            active ? AnyShapeStyle(Theme.brandSubtle) : AnyShapeStyle(Theme.panel2)
+            active ? AnyShapeStyle(Theme.brandSubtle) : AnyShapeStyle(Color.white.opacity(hovering ? 0.12 : 0.055))
         }
         private var edge: Color {
             if active { return Theme.accentA.opacity(0.60) }
-            return hovering ? Theme.accentA.opacity(0.55) : Theme.border
+            return hovering ? Theme.accentA.opacity(0.55) : Color.white.opacity(0.10)
         }
 
         var body: some View {
@@ -181,5 +138,35 @@ struct IconButtonStyle: ButtonStyle {
                 .onHover { hovering = $0 }
                 .animation(.easeOut(duration: 0.12), value: hovering)
         }
+    }
+}
+
+// MARK: - Window chrome
+
+extension View {
+    /// Keep small labels legible over saturated or HDR video.
+    func inspectionSurface(radius: CGFloat = 18) -> some View {
+        self.background(Theme.bg.opacity(0.66), in: RoundedRectangle(cornerRadius: radius))
+            .controlSurface(radius: radius)
+    }
+
+    /// Keep glass off the image and the timeline samples themselves.
+    @ViewBuilder
+    func controlSurface(radius: CGFloat = 18) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            glassEffect(.regular, in: shape)
+        } else {
+            materialSurface(shape)
+        }
+        #else
+        materialSurface(shape)
+        #endif
+    }
+
+    private func materialSurface(_ shape: RoundedRectangle) -> some View {
+        background(.regularMaterial, in: shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.13)))
     }
 }

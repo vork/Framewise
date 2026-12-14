@@ -17,7 +17,7 @@ struct ViewOptionsButton: View {
         engine.channelMode != .rgb ||
         engine.clipWarning || engine.gamutWarning ||
         engine.playbackSpeed != .full ||
-        engine.loopEnabled
+        engine.loopEnabled || engine.abOffsetFrames != 0 || engine.blinkAuto
     }
 
     var body: some View {
@@ -34,7 +34,8 @@ struct ViewOptionsButton: View {
             }
         }
         .buttonStyle(GhostButtonStyle(active: isOpen || anyActive))
-        .help("Viewing options — channels, warnings, speed, offset, loop")
+        .accessibilityLabel("Viewing options")
+        .help("Viewing options — channels, warnings, speed, timeline colors, loop")
         .popover(isPresented: $isOpen, arrowEdge: .bottom) {
             ViewOptionsPopover(engine: engine)
         }
@@ -44,16 +45,39 @@ struct ViewOptionsButton: View {
 private struct ViewOptionsPopover: View {
     @ObservedObject var engine: MediaEngine
 
+    @AppStorage("dominantTimelineColors") private var useDominant = true
+    @AppStorage("boostTimelineColors") private var boostColors = false
+
     private var bothVideo: Bool {
         engine.mediaKindA == .video && engine.mediaKindB == .video
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        ViewThatFits(in: .vertical) {
+            sections.fixedSize(horizontal: false, vertical: true)
+            ScrollView { sections }.frame(height: 400)
+        }
+        .frame(width: 350)
+    }
+
+    private var sections: some View {
+        VStack(alignment: .leading, spacing: 10) {
             channelSection
             Divider().opacity(0.4)
             warningsSection
 
+            if engine.displayMode == .blink {
+                Divider().opacity(0.4)
+                HStack {
+                    Toggle("Auto blink", isOn: $engine.blinkAuto).toggleStyle(.switch)
+                    Spacer()
+                    Picker("Interval", selection: $engine.blinkInterval) {
+                        ForEach([0.2, 0.4, 0.8, 1.0, 2.0], id: \.self) { seconds in
+                            Text(String(format: "%.1f s", seconds)).tag(seconds)
+                        }
+                    }.frame(width: 148)
+                }
+            }
             if engine.hasSequence {
                 Divider().opacity(0.4)
                 sequenceSection
@@ -62,7 +86,7 @@ private struct ViewOptionsPopover: View {
                 Divider().opacity(0.4)
                 playbackSection
             }
-            if false && bothVideo {
+            if bothVideo {
                 Divider().opacity(0.4)
                 offsetSection
             }
@@ -72,7 +96,7 @@ private struct ViewOptionsPopover: View {
             }
         }
         .padding(16)
-        .frame(width: 320)
+        .frame(width: 350)
     }
 
     // MARK: Sequence frame rate
@@ -150,6 +174,18 @@ private struct ViewOptionsPopover: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            sectionHeader("Timeline colors", systemImage: "paintpalette")
+                .padding(.top, 6)
+            Picker("Timeline colors", selection: $useDominant) {
+                Text("Dominant hue").tag(true)
+                Text("Whole frame mean").tag(false)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            Toggle("Boost timeline colors", isOn: $boostColors)
+                .toggleStyle(.switch)
+                .font(.system(size: 12))
+                .help("Increase the saturation and contrast of the color strip only")
         }
     }
 
@@ -166,19 +202,19 @@ private struct ViewOptionsPopover: View {
                 Text("\(engine.abOffsetFrames >= 0 ? "+" : "")\(engine.abOffsetFrames) fr")
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
                     .foregroundStyle(Theme.text)
-                    .frame(width: 70)
+                    .frame(width: 72)
                 Button { engine.nudgeOffset(1) } label: {
                     Image(systemName: "plus")
                 }
                 .buttonStyle(GhostButtonStyle())
                 Spacer()
                 if engine.abOffsetFrames != 0 {
-                    Button("Reset") { engine.abOffsetFrames = 0 }
+                    Button("Reset") { engine.nudgeOffset(-engine.abOffsetFrames) }
                         .buttonStyle(GhostButtonStyle())
                         .font(.system(size: 11))
                 }
             }
-            Text("Shifts B relative to A to align clips that start a few frames apart.")
+            Text("Positive values show a later frame of B.")
                 .font(.system(size: 10)).foregroundStyle(Theme.muted)
         }
     }

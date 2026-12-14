@@ -140,207 +140,216 @@ enum ScopeSampler {
     }
 }
 
-// MARK: - Panel
+// MARK: - Scope layout
 
-struct ScopesPanel: View {
-    @ObservedObject var engine: MediaEngine
+/// Store a fraction of the available travel. Shrinking a window temporarily
+/// constrains the displayed frame without overwriting the user's preferred size.
+struct ScopePlacement: Codable, Equatable {
+    var x: CGFloat
+    var y: CGFloat = 0
+    var width: CGFloat = 360
+    var height: CGFloat = 255
 
-    private var isComparisonMode: Bool {
-        engine.displayMode == .error && engine.hasMediaA && engine.hasMediaB
+    func frame(in area: CGSize, move: CGSize = .zero, resize: CGSize = .zero,
+               fromLeft: Bool = false) -> CGRect {
+        let w = min(area.width, max(268, width))
+        let h = min(area.height, max(130, height))
+        let left = min(area.width - w, max(0, x * (area.width - w) + move.width))
+        let top = min(area.height - h, max(0, y * (area.height - h) + move.height))
+        let maxWidth = fromLeft ? left + w : area.width - left
+        let newWidth = min(maxWidth, max(268, w + (fromLeft ? -resize.width : resize.width)))
+        let newHeight = min(area.height - top, max(130, h + resize.height))
+        return CGRect(x: fromLeft ? left + w - newWidth : left, y: top,
+                      width: newWidth, height: newHeight)
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider().opacity(0.2)
-            if isComparisonMode {
-                comparisonScope
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-            } else {
-                HStack(spacing: 10) {
-                    scopeColumn("A", color: Theme.sideA, data: engine.scopeDataA,
-                                present: engine.hasMediaA)
-                    scopeColumn("B", color: Theme.sideB, data: engine.scopeDataB,
-                                present: engine.hasMediaB)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    @ViewBuilder
-    private var comparisonScope: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 6).fill(Color.black)
-            RoundedRectangle(cornerRadius: 6).stroke(Theme.border, lineWidth: 1)
-            if let dataA = engine.scopeDataA, let dataB = engine.scopeDataB {
-                switch engine.scopeMode {
-                case .histogram:
-                    ComparisonHistogramView(dataA: dataA, dataB: dataB)
-                        .padding(6)
-                case .waveform:
-                    ComparisonWaveformView(imageA: dataA.waveformWhite, imageB: dataB.waveformWhite)
-                        .padding(6)
-                case .vectorscope:
-                    ComparisonVectorscopeView(imageA: dataA.vectorscopeWhite, imageB: dataB.vectorscopeWhite)
-                        .padding(6)
-                }
-            } else {
-                ProgressView().controlSize(.small)
-            }
-        }
-    }
-
-    private var header: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "waveform")
-                .foregroundStyle(Theme.accentA)
-                .font(.system(size: 13))
-            Text("Scopes")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Theme.text)
-
-            Picker("", selection: $engine.scopeMode) {
-                ForEach(ScopeMode.allCases) { m in Text(m.label).tag(m) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 280)
-            .padding(.leading, 6)
-
-            Spacer()
-
-            Button { engine.scopesOpen = false } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.6))
-                    .frame(width: 18, height: 18)
-                    .background(Theme.panel2, in: Circle())
-                    .overlay(Circle().stroke(Theme.border, lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .help("Close scopes (S)")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-    }
-
-    @ViewBuilder
-    private func scopeColumn(_ label: String, color: Color, data: ScopeData?, present: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 5) {
-                Circle().fill(color).frame(width: 7, height: 7)
-                Text(label)
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Theme.text.opacity(0.85))
-            }
-            ZStack {
-                RoundedRectangle(cornerRadius: 6).fill(Color.black)
-                RoundedRectangle(cornerRadius: 6).stroke(Theme.border, lineWidth: 1)
-                if !present {
-                    Text("—").foregroundStyle(Theme.muted)
-                } else if let data {
-                    scopeContent(data)
-                        .padding(6)
-                } else {
-                    ProgressView().controlSize(.small)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    @ViewBuilder
-    private func scopeContent(_ data: ScopeData) -> some View {
-        switch engine.scopeMode {
-        case .histogram:
-            HistogramView(data: data)
-        case .waveform:
-            if let img = data.waveform {
-                WaveformView(image: img)
-            }
-        case .vectorscope:
-            if let img = data.vectorscope {
-                VectorscopeView(image: img)
-            }
-        }
+    mutating func save(_ rect: CGRect, in area: CGSize, resizing: Bool) {
+        if area.width > rect.width { x = rect.minX / (area.width - rect.width) }
+        if area.height > rect.height { y = rect.minY / (area.height - rect.height) }
+        if resizing { width = rect.width; height = rect.height }
     }
 }
 
-/// Single-side scope panel used in split mode — one per video side.
-struct SingleScopePanel: View {
-    @ObservedObject var engine: MediaEngine
-    let side: MediaSide
-    let panelSize: CGSize
+struct ScopeLayout: Codable, Equatable {
+    var a = ScopePlacement(x: 0)
+    var b = ScopePlacement(x: 1)
+    var combined = ScopePlacement(x: 0.5, width: 460, height: 280)
+}
 
-    private var sideLabel: String { side == .a ? "A" : "B" }
-    private var sideColor: Color { side == .a ? Theme.sideA : Theme.sideB }
-    private var data: ScopeData? { side == .a ? engine.scopeDataA : engine.scopeDataB }
-    private var present: Bool { side == .a ? engine.hasMediaA : engine.hasMediaB }
+struct ScopeWorkspace: View {
+    @ObservedObject var engine: MediaEngine
+    @Binding var layout: ScopeLayout
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider().opacity(0.2)
-            ZStack {
-                RoundedRectangle(cornerRadius: 6).fill(Color.black)
-                RoundedRectangle(cornerRadius: 6).stroke(Theme.border, lineWidth: 1)
-                if !present {
-                    Text("—").foregroundStyle(Theme.muted)
-                } else if let data {
-                    scopeContent(data).padding(6)
-                } else {
-                    ProgressView().controlSize(.small)
+        let paired = engine.hasMediaA && engine.hasMediaB
+        HStack(spacing: 12) {
+            if paired && engine.displayMode != .error {
+                scope(.a, $layout.a)
+                scope(.b, $layout.b)
+            } else {
+                scope(paired ? nil : (engine.hasMediaA ? .a : .b), $layout.combined)
+            }
+        }
+    }
+
+    private func scope(_ side: MediaSide?, _ placement: Binding<ScopePlacement>) -> some View {
+        ScopePanel(engine: engine, side: side, placement: placement) { layout = ScopeLayout() }
+    }
+}
+
+/// Keep the initial placement and window-space pointer origin for the entire
+/// drag, including when a moving grip leaves its original bounds.
+private struct ScopeDragSurface: NSViewRepresentable {
+    let resizing: Bool
+    let change: (CGSize) -> Void
+
+    final class Handle: NSView {
+        var change: ((CGSize) -> Void)?
+        var resizing = false
+        private var initialChange: ((CGSize) -> Void)?
+        private var start = NSPoint.zero
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: resizing ? .crosshair : .openHand)
+        }
+        override func mouseDown(with event: NSEvent) {
+            start = event.locationInWindow
+            initialChange = change
+        }
+        override func mouseDragged(with event: NSEvent) {
+            let p = event.locationInWindow
+            initialChange?(CGSize(width: p.x - start.x, height: start.y - p.y))
+        }
+        override func mouseUp(with event: NSEvent) {
+            mouseDragged(with: event)
+            initialChange = nil
+        }
+    }
+
+    func makeNSView(context: Context) -> Handle { Handle() }
+    func updateNSView(_ view: Handle, context: Context) {
+        view.resizing = resizing
+        view.change = change
+    }
+}
+
+private struct ScopePanel: View {
+    @ObservedObject var engine: MediaEngine
+    let side: MediaSide?
+    @Binding var placement: ScopePlacement
+    let reset: () -> Void
+
+    var body: some View {
+        GeometryReader { proxy in
+            let area = proxy.size
+            let rect = placement.frame(in: area)
+            VStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "line.3.horizontal")
+                            .foregroundStyle(.secondary)
+                        Text(side == nil ? "A/B" : (side == .a ? "A" : "B"))
+                            .foregroundStyle(side == nil ? Theme.text : (side == .a ? Theme.sideA : Theme.sideB))
+                    }
+                    .font(.system(size: 12, weight: .bold))
+                    .frame(minWidth: 42, minHeight: 26)
+                    .contentShape(Rectangle())
+                    .overlay { drag(in: area) }
+                    .help("Drag to move this scope")
+
+                    ViewThatFits(in: .horizontal) {
+                        modes.pickerStyle(.segmented).fixedSize()
+                        modes.pickerStyle(.menu)
+                    }
+                    Spacer(minLength: 0)
+                    Button {
+                        placement.y = placement.y < 0.5 ? 1 : 0
+                    } label: {
+                        Image(systemName: placement.y < 0.5 ? "arrow.down.to.line" : "arrow.up.to.line")
+                            .frame(width: 20, height: 24)
+                    }
+                    .help(placement.y < 0.5 ? "Move scope to bottom" : "Move scope to top")
+                    .accessibilityLabel(placement.y < 0.5 ? "Move scope to bottom" : "Move scope to top")
+                    .disabled(rect.height >= area.height)
+                    Button(action: reset) { Image(systemName: "arrow.counterclockwise").frame(width: 22, height: 24) }
+                        .help("Reset scope positions and sizes")
+                        .accessibilityLabel("Reset scope layout")
+                    Button { engine.scopesOpen = false } label: {
+                        Image(systemName: "xmark.circle.fill").frame(width: 22, height: 24)
+                    }
+                    .help("Close scopes (S)")
+                    .accessibilityLabel("Close scopes")
                 }
+                .tint(Theme.text)
+                .buttonStyle(IconButtonStyle())
+                .controlSize(.small)
+                .padding(.horizontal, 4)
+
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.9))
+                    chart.padding(.horizontal, 12).padding(.vertical, 9)
+                }
+                .clipped()
+                .contentShape(Rectangle())
+                .overlay { drag(in: area) }
+                .help("Drag the plot to move this scope")
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-        }
-        .frame(width: panelSize.width, height: panelSize.height)
-    }
-
-    private var header: some View {
-        HStack(spacing: 8) {
-            Circle().fill(sideColor).frame(width: 8, height: 8)
-            Text(sideLabel)
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundStyle(Theme.text)
-
-            Picker("", selection: $engine.scopeMode) {
-                ForEach(ScopeMode.allCases) { m in Text(m.label).tag(m) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 200)
-
-            Spacer()
-
-            Button { engine.scopesOpen = false } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.6))
+            .padding(8)
+            .frame(width: rect.width, height: rect.height)
+            .inspectionSurface()
+            .overlay(alignment: side == .b ? .bottomLeading : .bottomTrailing) {
+                Image(systemName: side == .b ? "arrow.down.left" : "arrow.down.right")
+                    .font(.system(size: 11, weight: .bold))
                     .frame(width: 18, height: 18)
-                    .background(Theme.panel2, in: Circle())
-                    .overlay(Circle().stroke(Theme.border, lineWidth: 1))
+                    .background(.regularMaterial, in: Circle())
+                    .padding(5)
+                    .contentShape(Rectangle())
+                    .overlay { drag(in: area, resizing: true) }
+                    .help("Drag to resize this scope")
             }
-            .buttonStyle(.plain)
+            .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
+            .position(x: rect.midX, y: rect.midY)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
     }
 
-    @ViewBuilder
-    private func scopeContent(_ data: ScopeData) -> some View {
-        switch engine.scopeMode {
-        case .histogram:
-            HistogramView(data: data)
-        case .waveform:
-            if let img = data.waveform { WaveformView(image: img) }
-        case .vectorscope:
-            if let img = data.vectorscope { VectorscopeView(image: img) }
+    private var modes: some View {
+        Picker("Scope", selection: $engine.scopeMode) {
+            ForEach(ScopeMode.allCases) { mode in Text(mode.label).tag(mode) }
+        }
+        .labelsHidden()
+    }
+
+    private func drag(in area: CGSize, resizing: Bool = false) -> some View {
+        let origin = placement
+        return ScopeDragSurface(resizing: resizing) { delta in
+            let rect = origin.frame(in: area,
+                                    move: resizing ? .zero : delta,
+                                    resize: resizing ? delta : .zero,
+                                    fromLeft: side == .b)
+            var next = origin
+            next.save(rect, in: area, resizing: resizing)
+            placement = next
+        }
+    }
+
+    @ViewBuilder private var chart: some View {
+        if let side, let data = (side == .a ? engine.scopeDataA : engine.scopeDataB) {
+            switch engine.scopeMode {
+            case .histogram: HistogramView(data: data)
+            case .waveform:
+                if let image = data.waveform { WaveformView(image: image) }
+            case .vectorscope:
+                if let image = data.vectorscope { VectorscopeView(image: image) }
+            }
+        } else if side == nil, let a = engine.scopeDataA, let b = engine.scopeDataB {
+            switch engine.scopeMode {
+            case .histogram: ComparisonHistogramView(dataA: a, dataB: b)
+            case .waveform: ComparisonWaveformView(imageA: a.waveformWhite, imageB: b.waveformWhite)
+            case .vectorscope: ComparisonVectorscopeView(imageA: a.vectorscopeWhite, imageB: b.vectorscopeWhite)
+            }
+        } else {
+            ProgressView().controlSize(.small)
         }
     }
 }
@@ -418,7 +427,8 @@ private struct HistogramGrid: View {
                 path.addLine(to: CGPoint(x: x, y: size.height))
                 ctx.stroke(path, with: .color(gc), lineWidth: 0.5)
                 ctx.draw(Text(label).font(labelFont).foregroundColor(labelColor),
-                         at: CGPoint(x: x, y: size.height - 4), anchor: .bottom)
+                         at: CGPoint(x: x, y: size.height - 4),
+                         anchor: frac == 0 ? .bottomLeading : (frac == 1 ? .bottomTrailing : .bottom))
             }
             for frac in [0.25, 0.5, 0.75] as [CGFloat] {
                 let y = (1 - frac) * size.height
@@ -553,13 +563,13 @@ private struct ComparisonWaveformView: View {
             if let imgA = imageA {
                 Image(decorative: imgA, scale: 1)
                     .resizable().interpolation(.low)
-                    .colorMultiply(Color(red: 0.2, green: 0.6, blue: 1.0))
+                    .colorMultiply(Theme.sideA)
                     .blendMode(.plusLighter)
             }
             if let imgB = imageB {
                 Image(decorative: imgB, scale: 1)
                     .resizable().interpolation(.low)
-                    .colorMultiply(Color(red: 1.0, green: 0.4, blue: 0.15))
+                    .colorMultiply(Theme.sideB)
                     .blendMode(.plusLighter)
             }
             // Waveform graticule lines
@@ -585,8 +595,6 @@ private struct ComparisonWaveformView: View {
     }
 }
 
-private let comparisonColorA = Color(red: 0.2, green: 0.6, blue: 1.0)
-private let comparisonColorB = Color(red: 1.0, green: 0.4, blue: 0.15)
 
 private struct ComparisonLegend: View {
     var body: some View {
@@ -594,13 +602,13 @@ private struct ComparisonLegend: View {
             Spacer()
             HStack(spacing: 12) {
                 HStack(spacing: 3) {
-                    RoundedRectangle(cornerRadius: 2).fill(comparisonColorA)
+                    RoundedRectangle(cornerRadius: 2).fill(Theme.sideA)
                         .frame(width: 10, height: 6)
                     Text("A").font(.system(size: 9, weight: .medium, design: .monospaced))
                         .foregroundStyle(Theme.muted)
                 }
                 HStack(spacing: 3) {
-                    RoundedRectangle(cornerRadius: 2).fill(comparisonColorB)
+                    RoundedRectangle(cornerRadius: 2).fill(Theme.sideB)
                         .frame(width: 10, height: 6)
                     Text("B").font(.system(size: 9, weight: .medium, design: .monospaced))
                         .foregroundStyle(Theme.muted)
@@ -624,13 +632,13 @@ private struct ComparisonVectorscopeView: View {
                 if let imgA = imageA {
                     Image(decorative: imgA, scale: 1)
                         .resizable().interpolation(.low)
-                        .colorMultiply(Color(red: 0.2, green: 0.6, blue: 1.0))
+                        .colorMultiply(Theme.sideA)
                         .blendMode(.plusLighter)
                 }
                 if let imgB = imageB {
                     Image(decorative: imgB, scale: 1)
                         .resizable().interpolation(.low)
-                        .colorMultiply(Color(red: 1.0, green: 0.4, blue: 0.15))
+                        .colorMultiply(Theme.sideB)
                         .blendMode(.plusLighter)
                 }
             }

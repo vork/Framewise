@@ -70,6 +70,7 @@ swiftc \
     VMAFEngine.swift \
     ShaderSource.swift \
     MediaEngine.swift \
+    ColorTimeline.swift \
     MetalComparisonView.swift \
     ErrorAnalyzer.swift \
     ExplorerView.swift \

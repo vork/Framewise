@@ -73,20 +73,12 @@ struct TonemapSettingsButton: View {
         Button {
             isOpen.toggle()
         } label: {
-            Image(systemName: "slider.horizontal.below.square.filled.and.square")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white.opacity(0.85))
-                .frame(width: 22, height: 22)
-                .background(isOpen
-                            ? AnyShapeStyle(Theme.brandSubtle)
-                            : AnyShapeStyle(Theme.panel2),
-                            in: RoundedRectangle(cornerRadius: 5))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5)
-                        .stroke(isOpen ? Theme.accentA.opacity(0.6) : Theme.border, lineWidth: 1)
-                )
+            Image(systemName: "slider.horizontal.2.square")
+                .font(.system(size: 13, weight: .medium))
+                .frame(width: 20, height: 22)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GhostButtonStyle(active: isOpen))
+        .accessibilityLabel("Tone curve settings")
         .help("Tonemap settings & curve")
         .popover(isPresented: $isOpen, arrowEdge: .top) {
             TonemapSettingsPopover(engine: engine)
@@ -118,7 +110,7 @@ struct TonemapSettingsPopover: View {
             paramsSection
         }
         .padding(14)
-        .frame(width: 320)
+        .frame(width: 334)
     }
 
     // MARK: Operator subtitles
@@ -210,7 +202,7 @@ struct TonemapSettingsPopover: View {
             ctx.draw(Text("1.0").font(axisFont).foregroundStyle(.secondary),
                      at: CGPoint(x: 12, y: 8))
         }
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
     /// Stand-in "preview" for false color — a horizontal gradient through the
@@ -227,7 +219,7 @@ struct TonemapSettingsPopover: View {
                 .init(color: Color(red: 1.0, green: 0,   blue: 0),   location: 0.83),
                 .init(color: Color.white,                            location: 1.00),
             ], startPoint: .leading, endPoint: .trailing)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
             HStack {
                 Text("dark").font(.system(size: 9, design: .monospaced))
                 Spacer()

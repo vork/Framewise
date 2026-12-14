@@ -49,9 +49,22 @@ extension MediaEngine {
     }
 }
 
+/// Shared mapping used by the players, frame analysis and VMAF. Hold a
+/// shorter clip at the nearest displayable frame outside its time range.
+struct VideoTiming {
+    let duration: Double
+    let fps: Double
+    let offset: Double
+
+    func frameTime(_ seconds: Double) -> CMTime {
+        let last = max(0, duration - 1 / fps)
+        return CMTime(seconds: min(last, max(0, seconds + offset)), preferredTimescale: 600000)
+    }
+}
+
 /// What feeds frames for one side of a temporal scan.
 enum TemporalSource {
-    case video(AVAsset, Double)     // asset, fps
+    case video(AVAsset, VideoTiming)
     case sequence([URL], Double)    // frame urls, fps
     case still(CIImage)
     case empty
@@ -64,13 +77,24 @@ struct TemporalSeries {
     var events: [Int]      // indices of the worst frames, worst first
     var worst: Int?
     var metric: TemporalMetric
+
+    func position(_ index: Int, duration: Double) -> CGFloat {
+        min(1, max(0, times[index] / max(0.0001, duration)))
+    }
 }
 
 // MARK: - Analyzer
 
 enum TemporalAnalyzer {
     /// Best-effort cancellation flag shared between the main actor and the scan.
-    final class Cancel { var cancelled = false }
+    final class Cancel: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stopped = false
+        var cancelled: Bool {
+            get { lock.withLock { stopped } }
+            set { lock.withLock { stopped = newValue } }
+        }
+    }
 
     private static let gridW = 128
     private static let gridH = 72
@@ -107,7 +131,7 @@ enum TemporalAnalyzer {
 
         for i in 0..<count {
             if cancel.cancelled { return nil }
-            let t = duration * Double(i) / Double(count - 1)
+            let t = Double(i) * Double(total - 1) / Double(count - 1) / fps
             guard let ba = provA(t), let bb = provB(t) else { continue }
             let d = diff(ba, bb)
             let v: Float = (metric == .psnr)
@@ -154,7 +178,7 @@ enum TemporalAnalyzer {
         for e in baseSeries.events where e < baseSeries.times.count {
             let center = baseSeries.times[e]
             let lo = max(0, center - radius)
-            let hi = min(duration, center + radius)
+            let hi = min(max(0, duration - 1 / fps), center + radius)
             var t = lo
             while t <= hi {
                 sampleTimes.insert(t)
@@ -186,15 +210,15 @@ enum TemporalAnalyzer {
     /// Build a closure that yields the downscaled RGBA8 grid for a side at time t.
     private static func makeProvider(_ source: TemporalSource) -> (Double) -> [UInt8]? {
         switch source {
-        case .video(let asset, _):
+        case .video(let asset, let timing):
             let gen = AVAssetImageGenerator(asset: asset)
             gen.appliesPreferredTrackTransform = true
             gen.maximumSize = CGSize(width: gridW * 2, height: gridW * 2)
             gen.requestedTimeToleranceBefore = .zero
-            gen.requestedTimeToleranceAfter = CMTime(seconds: 0.05, preferredTimescale: 600)
+            gen.requestedTimeToleranceAfter = .zero
             return { t in
                 guard let cg = try? gen.copyCGImage(
-                    at: CMTime(seconds: t, preferredTimescale: 600), actualTime: nil)
+                    at: timing.frameTime(t), actualTime: nil)
                 else { return nil }
                 return draw(cg)
             }
@@ -202,8 +226,8 @@ enum TemporalAnalyzer {
             let ctx = ScopeSampler.context
             return { t in
                 guard !urls.isEmpty else { return nil }
-                let idx = max(0, min(urls.count - 1, Int((t * fps).rounded())))
-                guard let ci = CIImage(contentsOf: urls[idx]),
+                let idx = max(0, min(urls.count - 1, Int(t * fps + 0.0001)))
+                guard let ci = CIImage(contentsOf: urls[idx], options: [.applyOrientationProperty: true]),
                       let cg = ctx.createCGImage(ci, from: ci.extent) else { return nil }
                 return draw(cg)
             }
@@ -300,14 +324,21 @@ struct TemporalStrip: View {
                 engine.runTemporalScan()
             }
 
-            Picker("", selection: $engine.temporalScanMode) {
-                Text("Sampled").tag(TemporalScanMode.sampled)
-                Text("Spikes").tag(TemporalScanMode.aroundSpikes)
-                Text("All").tag(TemporalScanMode.everyFrame)
+            if engine.temporalMetric.requiresVMAF {
+                Label("Every frame", systemImage: "film")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                Picker("", selection: $engine.temporalScanMode) {
+                    Text("Sampled").tag(TemporalScanMode.sampled)
+                    Text("Spikes").tag(TemporalScanMode.aroundSpikes)
+                    Text("All").tag(TemporalScanMode.everyFrame)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 174)
+                .disabled(engine.isScanningTemporal)
+                .help("Choose the sampling density, then scan")
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 160)
 
             Button {
                 if engine.isScanningTemporal { engine.cancelTemporalScan() }
@@ -320,16 +351,16 @@ struct TemporalStrip: View {
                     }
                     .font(.system(size: 10, weight: .medium))
                 } else {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 10, weight: .medium))
+                    Label(engine.temporalSeries == nil ? "Scan" : "Rescan", systemImage: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .medium))
                 }
             }
             .buttonStyle(GhostButtonStyle())
-            .help(engine.temporalSeries == nil ? "Scan" : "Rescan")
+            .help(engine.isScanningTemporal ? "Cancel scan" : "Scan the timeline")
 
             Spacer()
 
-            if let s = engine.temporalSeries, let w = s.worst, w < s.times.count {
+            if !engine.isScanningTemporal, let s = engine.temporalSeries, let w = s.worst, w < s.times.count {
                 Button {
                     engine.seekToPosition(s.times[w] / max(0.0001, engine.duration))
                 } label: {
@@ -343,7 +374,7 @@ struct TemporalStrip: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(.white.opacity(0.6))
-                    .frame(width: 14, height: 14)
+                    .frame(width: 22, height: 22)
                     .background(Theme.panel2, in: Circle())
             }
             .buttonStyle(.plain)
@@ -361,6 +392,8 @@ struct TemporalStrip: View {
                 if engine.temporalMetric.requiresVMAF && !engine.vmafAvailable {
                     Text("VMAF not compiled in — rebuild with libvmaf (see README).")
                         .font(.system(size: 11)).foregroundStyle(Theme.muted)
+                } else if let message = engine.temporalError {
+                    Text(message).font(.callout).foregroundStyle(Theme.warn)
                 } else if let s = engine.temporalSeries, s.values.count >= 2 {
                     plot(s, size: size)
                 } else if engine.isScanningTemporal {
@@ -379,11 +412,11 @@ struct TemporalStrip: View {
                 }
                 .onEnded { g in
                     let inset: CGFloat = 4
-                    let w = size.width - inset * 2
+                    let w = max(1, size.width - inset * 2)
                     // Snap to nearest event dot if within 10pt
                     if let s = engine.temporalSeries, s.values.count >= 2, engine.duration > 0 {
                         for e in s.events where e < s.times.count {
-                            let dotX = inset + CGFloat(e) / CGFloat(s.values.count - 1) * w
+                            let dotX = inset + s.position(e, duration: engine.duration) * w
                             if abs(g.location.x - dotX) < 10 {
                                 engine.seekToPosition(s.times[e] / max(0.0001, engine.duration))
                                 return
@@ -406,11 +439,11 @@ struct TemporalStrip: View {
         let hi = s.values.max() ?? 1
         let span = max(1e-5, hi - lo)
         let inset: CGFloat = 4
-        let w = size.width - inset * 2
+        let w = max(1, size.width - inset * 2)
         let h = size.height - inset * 2
 
         func point(_ i: Int) -> CGPoint {
-            let x = inset + CGFloat(i) / CGFloat(s.values.count - 1) * w
+            let x = inset + s.position(i, duration: engine.duration) * w
             // Normalize; for PSNR higher is better so flip so dips read as bad.
             let norm = CGFloat((s.values[i] - lo) / span)
             let y = inset + (1 - norm) * h

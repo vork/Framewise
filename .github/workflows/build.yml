@@ -19,7 +19,7 @@ jobs:
   # macOS (Universal — Apple Silicon + Intel)
   # ════════════════════════════════════════════════════════════════════
   build-macos:
-    runs-on: macos-14
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
         with:
@@ -80,6 +80,7 @@ jobs:
             VMAFEngine.swift \
             ShaderSource.swift \
             MediaEngine.swift \
+            ColorTimeline.swift \
             MetalComparisonView.swift \
             ErrorAnalyzer.swift \
             ExplorerView.swift \
@@ -119,6 +120,7 @@ jobs:
             VMAFEngine.swift \
             ShaderSource.swift \
             MediaEngine.swift \
+            ColorTimeline.swift \
             MetalComparisonView.swift \
             ErrorAnalyzer.swift \
             ExplorerView.swift \

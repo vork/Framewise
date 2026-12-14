@@ -15,10 +15,11 @@ A native macOS app for side-by-side video and image comparison with a split-view
 - **Drag-and-drop** — drop a video or image onto the left or right half of the window to load it as A or B
 - **HDR support** — HDR videos, EXR/HDR HEIC stills, and wide-gamut images flow through Core Image and display on EDR-capable screens; SDR falls back automatically
 - **4K and beyond** — handles any resolution your hardware supports
-- **Deep zoom** — zoom up to 200x to inspect individual pixels
+- **Deep zoom** — zoom up to 2000× to inspect individual pixels
 - **Pixel inspection** — when zoomed in close, shows pixel grid lines and per-channel RGB values overlaid on each pixel (HDR-aware, inspired by [tev](https://github.com/Tom94/tev)). Works in both Split and Error modes.
 - **Exposure & gamma control** — adjust in both split and error modes, available even with a single video
-- **Frame-accurate sync** — both videos stay perfectly synchronized
+- **Shared timeline** — seek through videos and image sequences together, using the longest source as the clock
+- **Color scrubber** — find scene changes by hue, preview a time on hover, and drag to seek
 - **Frame stepping** — navigate frame by frame with arrow keys
 - **Go to frame** — jump to any frame number directly
 - **Persistent settings** — display mode, error metric, and visualization mode are remembered across sessions
@@ -28,7 +29,29 @@ A native macOS app for side-by-side video and image comparison with a split-view
   - **Image:** PNG, JPEG, WebP, HEIC/HEIF, TIFF, BMP, OpenEXR, Radiance HDR, and Camera RAW (via ImageIO)
 - **In-app help** — press `?` to see all keyboard shortcuts
 
+## Finding a scene by color
+
+The strip below the viewer follows the longest video or image sequence. A wins ties. Hover to preview a time, click to jump, or drag to scrub. Playback resumes on release if the clip was playing. The amber line marks an active loop.
+
+Right-click the strip or open **Viewing Options** to choose how each sample is represented.
+
+- **Dominant Hue** is the default. It averages pixels near the strongest hue, giving more weight to vivid colors. Opposing colors stay separate, and nearly neutral frames retain their average brightness.
+- **Whole Frame Mean** averages the red, green, and blue channels across the entire frame.
+- **Boost Timeline Colors** increases saturation and contrast for either mode. This only changes the strip.
+
+Framewise builds both versions together from downsampled sRGB previews. It samples up to 1,024 positions in the background, so very short shots in long clips may be missed. Sampling is independent of the viewer’s exposure, tone mapping, and error analysis.
+
+## Placing scopes
+
+Press **S** to show the histogram, waveform, or vectorscope. In Split and Blink, each panel stays in its own half of the viewer. Error mode overlays A and B in a single plot. A single source also gets the full width for positioning.
+
+Drag the grip or plot to move a scope, or click the up or down arrow to move it to the opposite edge. Drag the diagonal arrow to resize it. The circular arrow resets all scope positions and sizes in this window. Opening the explorer or temporal graph temporarily reduces the space available to the scopes.
+
 ## Display Modes
+
+### Blink Mode
+
+Press **B** to switch between sources in place. In **Viewing Options**, enable automatic blinking and choose an interval. When comparing two videos, use the A/B offset controls to advance or delay B in single-frame increments.
 
 ### Split Mode
 Side-by-side comparison with a draggable slider. Video A is shown on the left, video B on the right. Drag the handle to reveal more of either side.
@@ -123,13 +146,19 @@ tile and surface a white focus outline.
 | Move slider | Drag the comparison handle |
 | Reset view | `R` |
 | Go to start / end | `Home` / `End` |
-| Toggle Split / Error mode | `E` |
+| Cycle Split / Blink / Error | `E` |
 | Cycle error metric | `M` |
 | Cycle visualization mode | `F` |
 | Increase / decrease exposure | `]` / `[` |
 | Increase / decrease gamma | `}` / `{` (Shift + `]` / `[`) |
 | Reset exposure & gamma | `0` |
 | Toggle pixel inspection | `P` |
+| Blink between A and B | `B` |
+| Cycle channels | `C` |
+| Toggle scopes | `S` |
+| Toggle error over time | `T` |
+| Set loop in / out | `I` / `O` |
+| Toggle loop | `L` |
 | Toggle error exploration | `X` |
 | Show keyboard shortcuts | `?` |
 
@@ -139,7 +168,7 @@ tile and surface a white focus outline.
 
 ## Building
 
-Requires **Xcode Command Line Tools** on macOS 14+.
+Requires **Xcode Command Line Tools** on macOS 14+. Use Xcode 26 or newer to build with Liquid Glass. Earlier macOS versions use standard SwiftUI materials.
 
 ```bash
 ./build.sh
@@ -147,6 +176,8 @@ open "Framewise.app"
 ```
 
 The build script compiles Swift sources, generates the app icon from `App Exports/`, and creates a signed `.app` bundle.
+
+Run `Tests/run-timeline.sh` to check color aggregation, scene changes, seeking, and media replacement using generated fixtures. The tests require ffmpeg with libx264. After a build with libvmaf, run `FRAMEWISE_VMAF=1 Tests/run-timeline.sh` to include perceptual metrics.
 
 ### Code-signed build
 
@@ -158,26 +189,7 @@ CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./build.sh
 
 ### Building with VMAF
 
-VMAF (Netflix's perceptual video metric) is **opt-in** because it needs the
-native [`libvmaf`](https://github.com/Netflix/vmaf) library, which isn't pure
-Swift. The default build does not reference it; the integration is gated behind
-the `FRAMEWISE_VMAF` compile flag.
-
-To enable it:
-
-1. Install libvmaf (Homebrew is easiest):
-   ```bash
-   brew install libvmaf
-   ```
-   For a distributable universal app you'll want a universal (arm64 + x86_64)
-   build of `libvmaf`; the Homebrew formula is single-arch per machine.
-2. Build with the flag, pointing at the headers / lib:
-   ```bash
-   FRAMEWISE_VMAF=1 \
-     VMAF_INCLUDE="$(brew --prefix libvmaf)/include" \
-     VMAF_LIB="$(brew --prefix libvmaf)/lib" \
-     ./build.sh
-   ```
+The build script compiles and statically links libvmaf by default. Install Meson, Ninja, and NASM for the first build with `brew install meson ninja nasm`. Later builds reuse the cached library. For a build without VMAF, run `FRAMEWISE_VMAF=0 ./build.sh`.
 
 When compiled in, **VMAF** appears as a third metric in the **Error over time**
 graph (`T`) and runs an every-frame pass through libvmaf (A = distorted,
@@ -236,6 +248,7 @@ git push origin v1.0.0
 | File | Purpose |
 |------|---------|
 | `FramewiseApp.swift` | App entry point |
+| `ColorTimeline.swift` | Background color sampling, dominant hue and RGB means, interactive scrubber |
 | `ContentView.swift` | SwiftUI UI layout, controls, and help overlay |
 | `MediaEngine.swift` | Per-side media state (videos via AVPlayer, images via CIImage), playback synchronization, hover-sample readback, persisted settings, error-exploration state |
 | `MetalComparisonView.swift` | Metal rendering pipeline, CIImage color management, drag-and-drop |

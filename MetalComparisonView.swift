@@ -229,15 +229,12 @@ class ComparisonMTKView: MTKView {
             let newPos = max(0.01, min(0.99, loc.x / bounds.width))
             Task { @MainActor in engine.sliderPosition = newPos }
         } else if isDraggingPan {
-            let dx = (loc.x - lastMousePoint.x) / bounds.width
-            let dy = (loc.y - lastMousePoint.y) / bounds.height
+            let fitted = engine.fittedMediaSize(in: bounds.size)
+            let dx = (loc.x - lastMousePoint.x) / fitted.width
+            let dy = (loc.y - lastMousePoint.y) / fitted.height
             lastMousePoint = loc
-            Task { @MainActor in
-                engine.panOffset = CGPoint(
-                    x: engine.panOffset.x - dx / engine.zoom,
-                    y: engine.panOffset.y - dy / engine.zoom
-                )
-            }
+            engine.panOffset = CGPoint(x: engine.panOffset.x - dx / engine.zoom,
+                                       y: engine.panOffset.y - dy / engine.zoom)
         }
         updateHover(at: loc)
     }
@@ -269,18 +266,16 @@ class ComparisonMTKView: MTKView {
         }
         factor = max(0.8, min(1.25, factor))
 
-        Task { @MainActor in
-            engine.zoomAtPoint(factor: factor, viewPoint: loc, viewSize: self.bounds.size)
-        }
+        engine.zoomAtPoint(factor: factor, viewPoint: loc, viewSize: bounds.size)
+        updateHover(at: loc)
     }
 
     override func magnify(with event: NSEvent) {
         guard let engine else { return }
         let loc = convert(event.locationInWindow, from: nil)
         let factor = 1.0 + Double(event.magnification)
-        Task { @MainActor in
-            engine.zoomAtPoint(factor: factor, viewPoint: loc, viewSize: self.bounds.size)
-        }
+        engine.zoomAtPoint(factor: factor, viewPoint: loc, viewSize: bounds.size)
+        updateHover(at: loc)
     }
 
     override func keyDown(with event: NSEvent) {
@@ -345,7 +340,7 @@ extension MetalComparisonView {
             self.commandQueue = device.makeCommandQueue()!
 
             // CIContext for color-managed pixel buffer → texture rendering
-            // Working space is linear sRGB for accuracy; output to extendedSRGB (sRGB-encoded, HDR-capable)
+            // Keep inspection textures linear through comparison and tone mapping.
             self.ciContext = CIContext(mtlDevice: device, options: [
                 .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
                 .cacheIntermediates: false
@@ -380,7 +375,7 @@ extension MetalComparisonView {
             view.framebufferOnly = true
             view.preferredFramesPerSecond = 120 // Match ProMotion if available
 
-            // Set layer to displayP3 (sRGB-encoded) to match CIImage output
+            // The final shader encodes its output for the extended sRGB layer.
             if let metalLayer = view.layer as? CAMetalLayer {
                 metalLayer.wantsExtendedDynamicRangeContent = true
                 metalLayer.colorspace = CGColorSpace(name: CGColorSpace.extendedSRGB)
@@ -402,6 +397,17 @@ extension MetalComparisonView {
             }
         }
 
+        // Track transforms use a top-left origin. Convert into Core Image's
+        // bottom-left coordinates, then normalize the transformed extent.
+        private func orientedFrame(_ buffer: CVPixelBuffer, transform: CGAffineTransform) -> CIImage {
+            let frame = CIImage(cvPixelBuffer: buffer)
+            guard !transform.isIdentity else { return frame }
+            let flip = CGAffineTransform(scaleX: 1, y: -1)
+            let result = frame.transformed(by: flip.concatenating(transform).concatenating(flip))
+            return result.transformed(by: CGAffineTransform(translationX: -result.extent.minX,
+                                                            y: -result.extent.minY))
+        }
+
         private func performDraw(in view: MTKView) {
             guard let drawable = view.currentDrawable,
                   let rpd = view.currentRenderPassDescriptor else { return }
@@ -409,21 +415,20 @@ extension MetalComparisonView {
             let cb = commandQueue.makeCommandBuffer()!
             let drawableSize = view.drawableSize
 
-            // Get current playback time
-            let itemTime = engine.playerA?.currentTime() ?? engine.playerB?.currentTime() ?? .zero
-
             // Update texture A based on what's loaded on side A.
             var newFrameA = false
             switch engine.mediaKindA {
             case .video:
-                if let output = engine.videoOutputA,
+                if engine.latestCIImageA == nil { textureA = nil }
+                if engine.videoReady(.a), let itemTime = engine.playerA?.currentTime(),
+                   let output = engine.videoOutputA,
                    output.hasNewPixelBuffer(forItemTime: itemTime),
                    let pb = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) {
-                    let ci = CIImage(cvPixelBuffer: pb)
+                    let ci = orientedFrame(pb, transform: engine.videoTransformA)
                     engine.latestCIImageA = ci
                     textureA = renderCIImage(ci,
-                                             targetWidth: CVPixelBufferGetWidth(pb),
-                                             targetHeight: CVPixelBufferGetHeight(pb),
+                                             targetWidth: Int(ci.extent.width),
+                                             targetHeight: Int(ci.extent.height),
                                              existingTexture: textureA,
                                              sizeMemo: &textureSizeA,
                                              commandBuffer: cb)
@@ -437,6 +442,7 @@ extension MetalComparisonView {
                     newFrameA = true
                 }
             case .none:
+                textureA = nil
                 renderedImageVersionA = -1
             }
 
@@ -444,14 +450,16 @@ extension MetalComparisonView {
             var newFrameB = false
             switch engine.mediaKindB {
             case .video:
-                if let output = engine.videoOutputB,
+                if engine.latestCIImageB == nil { textureB = nil }
+                if engine.videoReady(.b), let itemTime = engine.playerB?.currentTime(),
+                   let output = engine.videoOutputB,
                    output.hasNewPixelBuffer(forItemTime: itemTime),
                    let pb = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) {
-                    let ci = CIImage(cvPixelBuffer: pb)
+                    let ci = orientedFrame(pb, transform: engine.videoTransformB)
                     engine.latestCIImageB = ci
                     textureB = renderCIImage(ci,
-                                             targetWidth: CVPixelBufferGetWidth(pb),
-                                             targetHeight: CVPixelBufferGetHeight(pb),
+                                             targetWidth: Int(ci.extent.width),
+                                             targetHeight: Int(ci.extent.height),
                                              existingTexture: textureB,
                                              sizeMemo: &textureSizeB,
                                              commandBuffer: cb)
@@ -465,6 +473,7 @@ extension MetalComparisonView {
                     newFrameB = true
                 }
             case .none:
+                textureB = nil
                 renderedImageVersionB = -1
             }
 
@@ -600,7 +609,7 @@ extension MetalComparisonView {
         }
 
         // Shared upload path. Allocates / reuses an rgba16Float texture and
-        // renders the image into it via CIContext, with extendedSRGB output so
+        // renders the image into it via CIContext, with extended linear sRGB output so
         // both SDR and HDR content (HDR HEIC, EXR, HDR video) flow through.
         private func renderCIImage(
             _ ciImage: CIImage,
@@ -641,7 +650,7 @@ extension MetalComparisonView {
                 image = image.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
             }
 
-            let targetColorSpace = CGColorSpace(name: CGColorSpace.extendedSRGB)!
+            let targetColorSpace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
             let bounds = CGRect(x: 0, y: 0, width: width, height: height)
             ciContext.render(image, to: tex, commandBuffer: commandBuffer,
                              bounds: bounds, colorSpace: targetColorSpace)

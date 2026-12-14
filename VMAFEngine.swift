@@ -1,15 +1,12 @@
 // VMAF integration — compiled in only when built with FRAMEWISE_VMAF=1 and
 // linked against a bundled libvmaf (see README → "Building with VMAF"). The
-// whole file is gated so the default build never references libvmaf symbols.
+// whole file is gated for builds without libvmaf.
 //
 // It computes per-frame VMAF between A (treated as the distorted/test side) and
 // B (reference) by decoding both to a common-resolution YUV420p and streaming
 // them through libvmaf's stateful C API, then reads the per-index scores back
 // into the same TemporalSeries the strip already renders.
 //
-// NOTE: this code targets the libvmaf v2.x / v3 C API and could not be compiled
-// in the authoring environment — validate against your installed libvmaf when
-// you first enable the flag.
 #if FRAMEWISE_VMAF
 
 import Foundation
@@ -21,8 +18,7 @@ struct FrameVMAFScores {
     var vmaf: Float
     var adm: Float
     var vif: [Float]    // 4 scales
-    var motion: Float
-    var cambi: Float
+    var cambi: Float?
 }
 
 enum VMAFEngine {
@@ -74,25 +70,25 @@ enum VMAFEngine {
         fillYUV420(&ref,  rgba: rgbaB, w: w, h: h)
 
         guard vmaf_read_pictures(ctx, &ref, &dist, 0) == 0 else { return nil }
-        _ = vmaf_read_pictures(ctx, nil, nil, 0)
+        guard vmaf_read_pictures(ctx, nil, nil, 0) == 0 else { return nil }
 
-        var vmafScore: Double = 0
-        _ = vmaf_score_at_index(ctx, mdl, &vmafScore, 0)
+        var score: Double = 0
+        guard vmaf_score_at_index(ctx, mdl, &score, 0) == 0, score.isFinite,
+              let adm = feature(ctx, "adm2", 0) else { return nil }
+        let vif = (0..<4).compactMap { feature(ctx, "vif_scale\($0)", 0) }
+        guard vif.count == 4 else { return nil }
+        return FrameVMAFScores(vmaf: Float(score), adm: adm, vif: vif,
+                               cambi: feature(ctx, "cambi", 0))
+    }
 
-        func feature(_ name: String) -> Float {
-            var s: Double = 0
-            _ = name.withCString { vmaf_feature_score_at_index(ctx, $0, &s, 0) }
-            return Float(s)
-        }
-
-        return FrameVMAFScores(
-            vmaf: Float(vmafScore),
-            adm: feature("integer_adm2"),
-            vif: [feature("integer_vif_scale0"), feature("integer_vif_scale1"),
-                  feature("integer_vif_scale2"), feature("integer_vif_scale3")],
-            motion: feature("integer_motion2"),
-            cambi: feature("cambi")
-        )
+    // libvmaf's API requires the full feature key. Its short aliases are
+    // output labels, and a failed lookup must never be shown as a zero score.
+    private static func feature(_ ctx: OpaquePointer, _ key: String, _ index: UInt32) -> Float? {
+        let name = key == "cambi" ? key : "VMAF_integer_feature_\(key)_score"
+        var value: Double = 0
+        let status = name.withCString { vmaf_feature_score_at_index(ctx, $0, &value, index) }
+        guard status == 0, value.isFinite else { return nil }
+        return Float(value)
     }
 
     static func scan(sourceA: TemporalSource, sourceB: TemporalSource,
@@ -137,7 +133,7 @@ enum VMAFEngine {
 
         for i in 0..<total {
             if cancel.cancelled { return nil }
-            let t = duration * Double(i) / Double(total - 1)
+            let t = Double(i) / fps
             guard let rgbaA = provA(t), let rgbaB = provB(t) else { break }
 
             var dist = VmafPicture(); var ref = VmafPicture()
@@ -153,16 +149,15 @@ enum VMAFEngine {
             produced += 1
             if i % 4 == 0 { progress(Double(i + 1) / Double(total)) }
         }
-        guard produced >= 2 else { return nil }
-        _ = vmaf_read_pictures(ctx, nil, nil, 0)
+        guard produced == total, vmaf_read_pictures(ctx, nil, nil, 0) == 0 else { return nil }
 
         // Feature name to query for the requested metric.
         let featureName: String? = {
             switch metric {
             case .vmaf:   return nil   // use vmaf_score_at_index instead
-            case .vif:    return "integer_vif_scale2"
-            case .adm:    return "integer_adm2"
-            case .motion: return "integer_motion2"
+            case .vif:    return "vif_scale2"
+            case .adm:    return "adm2"
+            case .motion: return "motion2"
             case .cambi:  return "cambi"
             default:      return nil
             }
@@ -171,14 +166,16 @@ enum VMAFEngine {
         var values = [Float](); values.reserveCapacity(produced)
         var times = [Double](); times.reserveCapacity(produced)
         for i in 0..<produced {
-            var score: Double = 0
+            guard !cancel.cancelled else { return nil }
             if let feat = featureName {
-                _ = feat.withCString { vmaf_feature_score_at_index(ctx, $0, &score, UInt32(i)) }
+                guard let value = feature(ctx, feat, UInt32(i)) else { return nil }
+                values.append(value)
             } else {
-                _ = vmaf_score_at_index(ctx, mdl, &score, UInt32(i))
+                var score: Double = 0
+                guard vmaf_score_at_index(ctx, mdl, &score, UInt32(i)) == 0, score.isFinite else { return nil }
+                values.append(Float(score))
             }
-            values.append(Float(score))
-            times.append(duration * Double(i) / Double(total - 1))
+            times.append(Double(i) / fps)
         }
         guard values.count >= 2 else { return nil }
 
@@ -208,22 +205,22 @@ enum VMAFEngine {
 
     private static func makeProvider(_ source: TemporalSource, w: Int, h: Int) -> (Double) -> [UInt8]? {
         switch source {
-        case .video(let asset, _):
+        case .video(let asset, let timing):
             let gen = AVAssetImageGenerator(asset: asset)
             gen.appliesPreferredTrackTransform = true
             gen.requestedTimeToleranceBefore = .zero
-            gen.requestedTimeToleranceAfter = CMTime(seconds: 0.05, preferredTimescale: 600)
+            gen.requestedTimeToleranceAfter = .zero
             return { t in
                 guard let cg = try? gen.copyCGImage(
-                    at: CMTime(seconds: t, preferredTimescale: 600), actualTime: nil) else { return nil }
+                    at: timing.frameTime(t), actualTime: nil) else { return nil }
                 return draw(cg, w, h)
             }
         case .sequence(let urls, let fps):
             let cictx = ScopeSampler.context
             return { t in
                 guard !urls.isEmpty else { return nil }
-                let idx = max(0, min(urls.count - 1, Int((t * fps).rounded())))
-                guard let ci = CIImage(contentsOf: urls[idx]),
+                let idx = max(0, min(urls.count - 1, Int(t * fps + 0.0001)))
+                guard let ci = CIImage(contentsOf: urls[idx], options: [.applyOrientationProperty: true]),
                       let cg = cictx.createCGImage(ci, from: ci.extent) else { return nil }
                 return draw(cg, w, h)
             }

@@ -187,7 +187,7 @@ float3 applyTonemap(float3 col, constant Uniforms& u) {
         case 1: {
             // False Color — log-luminance mapped to a 7-stop colormap.
             float avg = (col.r + col.g + col.b) / 3.0;
-            float t = log2(avg + 0.03125) / 10.0 + 0.5;
+            float t = log2(abs(avg) + 0.03125) / 10.0 + 0.5;
             return falseColorMap(t);
         }
         case 2: {
@@ -524,10 +524,8 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
         sourceRaw = color.rgb;
         haveSource = valuesValid;
 
-        // CIImage outputs sRGB-encoded values. Decode to linear for processing,
-        // then apply the selected visualization mode (same pipeline as error mode).
-        float3 linear = pow(max(color.rgb, 0.0), float3(2.2));
-        color.rgb = applyTonemap(linear, u);
+        // Both textures and the pixel readout use extended linear sRGB.
+        color.rgb = applyTonemap(color.rgb, u);
         outColor = color;
     }
 
