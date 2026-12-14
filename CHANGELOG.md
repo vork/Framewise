@@ -5,6 +5,27 @@ All notable changes to Framewise are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-14
+
+### Added
+- Added a continuous color strip for videos and image sequences with hover times, click-to-seek, drag scrubbing, and a loop indicator.
+- Made Dominant Hue the default so opposing colors in a frame no longer average to gray, with Whole Frame Mean and an optional color boost available from the strip’s context menu.
+- Added buttons to move each scope to the top or bottom and reset the layout for the current window.
+- Added controls for automatic blinking and frame-by-frame alignment of video B in Viewing Options.
+
+### Changed
+- Refreshed the player, file controls, inspection panels, and help with Liquid Glass on macOS 26 and standard materials on earlier systems.
+- Made the controls wrap in narrow windows and the analysis panels scroll when space was limited.
+- Used the longest timed source for playback, frame numbers, and the color strip, keeping shorter sources on their last frame.
+- Switched VMAF scans to consecutive frames and kept motion scores in the temporal graph.
+
+### Fixed
+- Prevented scopes from overlapping each other, file labels, and the analysis panels, and made both the grip and plot draggable.
+- Fixed stale frames and analysis results after seeking, pausing, replacing media, or canceling a scan.
+- Corrected video orientation, cursor-centered zoom, and differences between the preview and linear RGB readouts.
+- Fixed temporal graph positions for unevenly sampled frames and applied the B offset consistently during analysis.
+- Corrected VMAF feature lookups that could display zero for unavailable measurements.
+
 ## [0.7.0] - 2026-06-01
 
 ### Added
