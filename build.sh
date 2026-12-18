@@ -66,6 +66,9 @@ swiftc \
     Theme.swift \
     ViewOptions.swift \
     Scopes.swift \
+    HDRAnalysis.swift \
+    SpectrumLocus.swift \
+    JogControl.swift \
     TemporalAnalyzer.swift \
     VMAFEngine.swift \
     ShaderSource.swift \

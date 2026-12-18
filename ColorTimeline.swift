@@ -194,6 +194,24 @@ struct ColorTimeline: View {
     @State private var strips: TimelineStrips?
     @State private var hover: CGFloat?
     @State private var resumeAfterDrag = false
+    @State private var resumeRate = 0.0
+    @State private var dragWindow: ClosedRange<Double>?
+    private var maxZoom: Double { max(1, engine.duration * engine.timelineFPS / 8) }
+
+    private var zoomControls: some View {
+        HStack(spacing: 5) {
+            Button { engine.timelineZoom = max(1,engine.timelineZoom/4) } label: {
+                Image(systemName:"minus").frame(width:18,height:24)
+            }.disabled(engine.timelineZoom <= 1).help("Zoom timeline out")
+            Button { engine.timelineZoom = 1 } label: {
+                if engine.timelineZoom <= 1 { Image(systemName:"timeline.selection") }
+                else { Text(String(format:"%.0f×",engine.timelineZoom)).font(.caption.monospacedDigit()) }
+            }.help("Show full timeline").accessibilityLabel("Show full timeline")
+            Button { engine.timelineZoom = min(maxZoom, engine.timelineZoom*4) } label: {
+                Image(systemName:"plus").frame(width:18,height:24)
+            }.disabled(engine.timelineZoom >= maxZoom).help("Zoom timeline in to frames")
+        }.buttonStyle(.plain)
+    }
     @GestureState private var dragging = false
 
     var body: some View {
@@ -202,20 +220,37 @@ struct ColorTimeline: View {
                 .foregroundStyle(Theme.text)
             GeometryReader { proxy in
                 let width = max(1, proxy.size.width)
-                let position = width * engine.seekPosition
+                let visible = dragWindow ?? JogMath.window(position: engine.seekPosition, zoom: min(maxZoom,engine.timelineZoom))
+                let span = visible.upperBound - visible.lowerBound
+                let position = width * (engine.seekPosition-visible.lowerBound) / span
+                let frames = engine.duration * engine.timelineFPS
                 ZStack(alignment: .leading) {
-                    track
+                    track(visible)
+                    if span < 1 && frames > 0 && frames*span <= width/7 {
+                        Canvas { ctx,size in
+                            let first = Int(ceil(visible.lowerBound*frames))
+                            let last = Int(floor(visible.upperBound*frames))
+                            guard first <= last else { return }
+                            for i in first...last {
+                                let x = width * (Double(i)/frames-visible.lowerBound)/span
+                                ctx.fill(Path(CGRect(x:x,y:0,width:1,height:18)),with:.color(.white.opacity(0.7)))
+                                ctx.fill(Path(CGRect(x:x+1,y:0,width:1,height:18)),with:.color(.black.opacity(0.5)))
+                            }
+                        }.frame(height:18)
+                    }
                     if engine.loopEnabled && engine.hasLoopRegion && engine.duration > 0 {
-                        let start = width * engine.loopStart / engine.duration
-                        let end = width * engine.loopEnd / engine.duration
-                        Capsule().fill(Theme.sideB)
-                            .frame(width: max(2, end - start), height: 2)
-                            .offset(x: start, y: 12)
+                        let start = width * max(0,(engine.loopStart / engine.duration-visible.lowerBound)/span)
+                        let end = width * min(1,(engine.loopEnd / engine.duration-visible.lowerBound)/span)
+                        if end > start {
+                            Capsule().fill(Theme.sideB).frame(width:max(2,end-start),height:2)
+                                .offset(x:start,y:12)
+                        }
                     }
                     if let hover {
                         Rectangle().fill(.white.opacity(0.7)).frame(width: 1, height: 20)
                             .offset(x: hover)
-                        Text(engine.formatTime(hover / width * engine.duration))
+                        let time = (visible.lowerBound + hover/width*span)*engine.duration
+                        Text(span < 1 ? "Frame " + String(min(max(0,Int(frames.rounded())-1),Int(time*engine.timelineFPS))) : engine.formatTime(time))
                             .fixedSize()
                             .padding(.horizontal, 9).padding(.vertical, 5)
                             .background(Theme.panel, in: Capsule())
@@ -243,12 +278,21 @@ struct ColorTimeline: View {
                     .onChanged { value in
                         if engine.isPlaying {
                             resumeAfterDrag = true
+                            resumeRate = engine.shuttleRate
                             engine.pause()
                         }
-                        engine.seekToPosition(value.location.x / width)
+                        if dragWindow == nil { dragWindow = visible }
+                        let x = min(1,max(0,value.location.x/width))
+                        let t = visible.lowerBound + x*span
+                        if span < 1 && frames > 0 {
+                            engine.seekToPosition(floor(t*frames)/frames)
+                        } else { engine.seekToPosition(t) }
                     }
                     .onEnded { _ in
-                        if resumeAfterDrag { engine.play() }
+                        dragWindow = nil
+                        if resumeAfterDrag {
+                            if resumeRate != 0 { engine.shuttle(resumeRate) } else { engine.play() }
+                        }
                         resumeAfterDrag = false
                     })
                 .contextMenu {
@@ -274,6 +318,7 @@ struct ColorTimeline: View {
             .frame(height: 32)
             Text(engine.durationString)
                 .foregroundStyle(.secondary)
+            zoomControls
         }
         .font(.system(size: 12, weight: .medium, design: .monospaced))
         .lineLimit(1)
@@ -288,18 +333,26 @@ struct ColorTimeline: View {
         }
     }
 
-    private var track: some View {
+    private func track(_ visible: ClosedRange<Double>) -> some View {
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         return shape.fill(Theme.panel2)
             .overlay {
                 if let strips {
-                    Image(decorative: useDominant ? strips.dominant : strips.mean, scale: 1)
-                        .resizable()
-                        .interpolation(.low)
-                        // Display only. The cached means and viewer stay unchanged.
-                        .saturation(boostColors ? 2.4 : 1)
-                        .contrast(boostColors ? 1.12 : 1)
-                        .clipShape(shape)
+                    let strip = useDominant ? strips.dominant : strips.mean
+                    // Crop to the visible texels first. Even a multi-hour zoom
+                    // never creates a full-length, millions-of-points view.
+                    let start = visible.lowerBound*Double(strip.width)
+                    let length = (visible.upperBound-visible.lowerBound)*Double(strip.width)
+                    let crop = CGRect(x:start,y:0,width:length,height:1).integral
+                    Canvas { context, size in
+                        let visibleStrip = strip.cropping(to: crop) ?? strip
+                        let target = CGRect(x: -(start-crop.minX)*size.width/length, y: 0,
+                                            width: size.width*crop.width/length, height: size.height)
+                        context.draw(Image(decorative: visibleStrip, scale: 1), in: target)
+                    }
+                    .saturation(boostColors ? 2.4 : 1)
+                    .contrast(boostColors ? 1.12 : 1)
+                    .clipShape(shape)
                 }
             }
             .overlay(shape.strokeBorder(.white.opacity(0.22)))

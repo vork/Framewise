@@ -243,7 +243,7 @@ private struct ViewOptionsPopover: View {
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(Theme.muted)
             }
-            Text("Keys: I / O set in/out, L toggles loop.")
+            Text("Keys: I / O set in/out, Shift-L toggles loop.")
                 .font(.system(size: 10)).foregroundStyle(Theme.muted)
         }
     }

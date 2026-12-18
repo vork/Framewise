@@ -1,5 +1,67 @@
 import Foundation
 
+// MARK: - Uniforms (must match Metal struct layout)
+
+struct Uniforms: Equatable {
+    var viewportSize: SIMD2<Float> = .zero
+    var sliderPosition: Float = 0.5
+    var zoom: Float = 1.0
+    var panOffset: SIMD2<Float> = .zero
+    var mediaAspect: SIMD2<Float> = SIMD2<Float>(16.0 / 9.0, 1.0)
+    var viewAspect: SIMD2<Float> = SIMD2<Float>(16.0 / 9.0, 1.0)
+    var mediaSizeA: SIMD2<Float> = SIMD2<Float>(1920, 1080)
+    var mediaSizeB: SIMD2<Float> = SIMD2<Float>(1920, 1080)
+    var hasMediaA: Int32 = 0
+    var hasMediaB: Int32 = 0
+    var showSlider: Int32 = 1
+    var displayMode: Int32 = 0      // 0=split, 1=blink, 2=error
+    var errorMetric: Int32 = 0      // 0..4
+    var tonemapMode: Int32 = 0      // see TonemapMode enum
+    var exposure: Float = 0.0
+    var gamma: Float = 2.2
+    var dropHighlight: Int32 = -1   // -1=none, 0=left, 1=right
+    var pixelInspect: Int32 = 1     // 0=off, 1=auto (grid+values when zoomed in)
+    var highlightCount: Int32 = 0   // analyzer rects passed in `highlights`
+    var highlightMode: Int32 = 0    // 0=off, 1=outline, 2=dim+outline, 3=focus
+    var highlightFocus: Int32 = -1  // index of currently-focused rect, or -1
+    var highlightTintR: Float = 1.0
+    var highlightTintG: Float = 0.8
+    var highlightTintB: Float = 0.2
+    // Reinhard extended whitepoint.
+    var reinhardWhitepoint: Float = 4.0
+    // Hable piecewise knots — CPU-precomputed from user params each time
+    // any slider moves. The shader treats these as constants per draw.
+    var pwX0: Float = 0.25
+    var pwX1: Float = 0.75
+    var pwToeLnA: Float = 0
+    var pwToeB: Float = 1
+    var pwMidOffsetX: Float = 0
+    var pwMidLnA: Float = 0
+    var pwMidB: Float = 1
+    var pwShOffsetX: Float = 1
+    var pwShOffsetY: Float = 1
+    var pwShLnA: Float = 0
+    var pwShB: Float = 1
+    var pwInvScale: Float = 1.0
+    var blinkSide: Int32 = -1    // -1=off, 0=show A full-frame, 1=show B full-frame
+    var channelMode: Int32 = 0   // 0=RGB, 1=R, 2=G, 3=B, 4=A, 5=Luma
+    var clipWarn: Int32 = 0      // 0=off, 1=highlight display clip (black/white)
+    var gamutWarn: Int32 = 0     // 0=off, 1=highlight out-of-gamut (negative linear)
+    var hdrView: Int32 = 0
+    var targetSpace: Int32 = 0
+    var hdrMap: Int32 = 0
+    var scopeHDR: Int32 = 0
+    var scopeOutput: Int32 = 0
+    var analysisSide: Int32 = 0
+    var scaleA: Float = 0
+    var scaleB: Float = 0
+    var peak: Float = 0
+    var diffuse: Float = 0
+    var blackFloor: Float = 0
+    var rolloff: Float = 0
+    var divider: Float = 0
+}
+
 let metalShaderSource = """
 #include <metal_stdlib>
 using namespace metal;
@@ -54,7 +116,19 @@ struct Uniforms {
     int channelMode;    // 0=RGB, 1=R, 2=G, 3=B, 4=A, 5=Luma
     int clipWarn;       // 0=off, 1=highlight display clip
     int gamutWarn;      // 0=off, 1=highlight out-of-gamut
-    float _pad0;
+    int hdrView;
+    int targetSpace;
+    int hdrMap;
+    int scopeHDR;
+    int scopeOutput;
+    int analysisSide;
+    float scaleA;
+    float scaleB;
+    float peak;
+    float diffuse;
+    float blackFloor;
+    float rolloff;
+    float divider;
 };
 
 // ── False color map ──────────────────────────────────────────────────
@@ -397,6 +471,95 @@ float3 isolateChannel(float3 c, float a, int mode) {
     }
 }
 
+// Linear Rec.709 working space, before display diagnostics or compositing.
+float luminance709(float3 c) { return max(0.0, dot(c, float3(0.2126,0.7152,0.0722))); }
+float nitAxis(float n) { return saturate(log10(1.0+n)/log10(10001.0)); }
+float3 undoSRGB(float3 c) {
+    float3 x = abs(c);
+    return sign(c) * select(pow((x+0.055)/1.055, float3(2.4)), x/12.92, x <= 0.04045);
+}
+float3 mappedRGB(float3 rgb, constant Uniforms& u) {
+    if (!u.hdrMap) return applyTonemap(rgb,u);
+    float3 c = rgb * exp2(u.exposure) * u.diffuse;
+    float y = luminance709(c);
+    float knee = u.peak * (1.0 - 0.85*u.rolloff);
+    float head = max(0.001, u.peak-knee);
+    float mapped = y <= knee ? y : knee + head*(1.0-exp(-(y-knee)/head));
+    return srgbEncode((c * (mapped / max(y,0.000001)) + u.blackFloor) / u.diffuse);
+}
+float3 inGamutBasis(float3 c, int gamut) {
+    if (gamut == 1) return float3(dot(c,float3(.82259,.17753,0)), dot(c,float3(.0332,.96678,0)), dot(c,float3(.01709,.0724,.9103)));
+    if (gamut == 2) return float3(dot(c,float3(.6274,.32928,.04332)), dot(c,float3(.0691,.91954,.01136)), dot(c,float3(.01639,.08801,.8956)));
+    return c;
+}
+float3 hdrOverlay(float3 raw, float3 base, float scale, constant Uniforms& u) {
+    float n = luminance709(raw)*scale;
+    float gray = dot(saturate(base),float3(0.2126,0.7152,0.0722));
+    if (u.hdrView == 1) return falseColorMap(nitAxis(n));
+    if (u.hdrView == 2) {
+        if (n >= u.peak) return float3(1,.08,.56);
+        if (n <= u.blackFloor) return float3(.1,.45,1);
+        return float3(gray*.8);
+    }
+    if (u.hdrView == 3) {
+        return any(inGamutBasis(raw,u.targetSpace) < -0.0001) ? float3(1,.73,.02) : float3(gray*.7);
+    }
+    if (n <= u.blackFloor) return float3(.36,.1,.75);
+    if (n < u.diffuse*.02) return float3(.13,.41,1);
+    if (n >= u.peak) return float3(1,.08,.12);
+    if (n >= u.diffuse) return float3(1,.79,.07);
+    if (n >= u.diffuse*.16 && n <= u.diffuse*.20) return float3(.25,1,.43);
+    return float3(gray);
+}
+
+uint bin256(float value) { return uint(saturate(value)*255.0+0.5); }
+void hit(device atomic_uint *table, uint plane, uint x, uint y) {
+    atomic_fetch_add_explicit(&table[1024+plane*65536+y*256+x],1,memory_order_relaxed);
+}
+
+kernel void measureFrame(texture2d<float, access::read> inputImage [[texture(0)]],
+                         constant Uniforms& u [[buffer(0)]],
+                         device atomic_uint *table [[buffer(1)]], device float4 *stats [[buffer(2)]],
+                         uint2 p [[thread_position_in_grid]], uint2 tile [[threadgroup_position_in_grid]],
+                         uint i [[thread_index_in_threadgroup]]) {
+    uint w = inputImage.get_width(), h = inputImage.get_height();
+    bool valid = p.x < w && p.y < h;
+    float4 rgba = valid ? inputImage.read(p) : float4(0);
+    float3 raw = clamp(rgba.rgb, -65504.0, 65504.0);
+    float3 rgb = u.scopeOutput ? undoSRGB(isolateChannel(mappedRGB(raw,u),rgba.a,u.channelMode)) : raw;
+    float scale = u.scopeOutput ? u.diffuse : (u.analysisSide ? u.scaleB : u.scaleA);
+    float nits = valid ? luminance709(rgb)*scale : 0.0;
+    threadgroup float3 sums[64];
+    sums[i] = float3(valid ? nits : 1e15, nits, nits);
+    for (uint s=32;s>0;s/=2) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (i<s) {
+            float3 a=sums[i], b=sums[i+s];
+            sums[i]=float3(min(a.x,b.x),max(a.y,b.y),a.z+b.z);
+        }
+    }
+    if (!i) stats[tile.y*((w+7)/8)+tile.x]=float4(sums[0],0);
+    // Stratified sampling bounds atomic contention on high-resolution frames.
+    uint stepX=max(1u,(w+639)/640), stepY=max(1u,(h+359)/360);
+    if (!valid || p.x%stepX != (p.y/stepY)%stepX || p.y%stepY != 0) return;
+    float3 enc = saturate(srgbEncode(max(rgb,0.0)));
+    float3 axis = u.scopeHDR ? float3(nitAxis(max(0.0,rgb.r*scale)),nitAxis(max(0.0,rgb.g*scale)),nitAxis(max(0.0,rgb.b*scale))) : enc;
+    float y = luminance709(enc);
+    uint lum=bin256(u.scopeHDR ? nitAxis(nits) : y);
+    float x=(p.x+.5)/w;
+    for (uint c=0;c<3;c++) {
+        uint level=bin256(axis[c]);
+        atomic_fetch_add_explicit(&table[256*c+level],1,memory_order_relaxed);
+        hit(table,1,min(255u,uint((x+c)*256.0/3.0)),255-level);
+    }
+    atomic_fetch_add_explicit(&table[768+lum],1,memory_order_relaxed);
+    hit(table,0,bin256(x),255-lum);
+    hit(table,2,bin256(.5+(enc.b-y)/1.8556),bin256(.5-(enc.r-y)/1.5748));
+    float3 xyz=float3(dot(rgb,float3(.412391,.357584,.180481)),luminance709(rgb),dot(rgb,float3(.019331,.119195,.950532)));
+    float sum=xyz.x+xyz.y+xyz.z;
+    if (sum>1e-8) hit(table,3,bin256(xyz.x/(sum*.8)),bin256(1.0-xyz.y/(sum*.9)));
+}
+
 // ── Vertex shader ────────────────────────────────────────────────────
 vertex VertexOut vertexMain(uint vid [[vertex_id]],
                             constant Uniforms &u [[buffer(0)]]) {
@@ -525,7 +688,7 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
         haveSource = valuesValid;
 
         // Both textures and the pixel readout use extended linear sRGB.
-        color.rgb = applyTonemap(color.rgb, u);
+        color.rgb = mappedRGB(color.rgb, u);
         outColor = color;
     }
 
@@ -544,6 +707,11 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
         bool crush = (dispColor.r <= 0.004 && dispColor.g <= 0.004 && dispColor.b <= 0.004);
         if (blown)      outColor.rgb = float3(1.0, 0.0, 1.0);   // blown → magenta
         else if (crush) outColor.rgb = float3(0.0, 0.4, 1.0);   // crushed → blue
+    }
+
+    if (u.hdrView != 0 && haveSource) {
+        bool mapHere = u.divider < 0.0 || in.position.x >= u.divider*u.viewportSize.x;
+        outColor.rgb = mapHere ? hdrOverlay(sourceRaw, dispColor, fragmentOnSideA ? u.scaleA : u.scaleB, u) : dispColor;
     }
 
     // ── Pixel grid overlay ───────────────────────────────────────

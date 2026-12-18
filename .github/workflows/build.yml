@@ -76,6 +76,9 @@ jobs:
             Theme.swift \
             ViewOptions.swift \
             Scopes.swift \
+            HDRAnalysis.swift \
+            SpectrumLocus.swift \
+            JogControl.swift \
             TemporalAnalyzer.swift \
             VMAFEngine.swift \
             ShaderSource.swift \
@@ -116,6 +119,9 @@ jobs:
             Theme.swift \
             ViewOptions.swift \
             Scopes.swift \
+            HDRAnalysis.swift \
+            SpectrumLocus.swift \
+            JogControl.swift \
             TemporalAnalyzer.swift \
             VMAFEngine.swift \
             ShaderSource.swift \
@@ -180,6 +186,7 @@ jobs:
           CERT_FILE="$(mktemp /tmp/cert_XXXXXX).p12"
           KEYCHAIN_FILE="/tmp/build-$(uuidgen).keychain-db"
           KEYCHAIN_PASSWORD=$(openssl rand -hex 20)
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
 
           echo "$MACOS_CERTIFICATE_P12" | base64 --decode > "$CERT_FILE"
 
@@ -194,7 +201,6 @@ jobs:
           security list-keychains -d user -s "$KEYCHAIN_FILE" $(security list-keychains -d user | tr -d '"')
 
           echo "KEYCHAIN_FILE=$KEYCHAIN_FILE" >> "$GITHUB_ENV"
-          echo "KEYCHAIN_PASSWORD=$KEYCHAIN_PASSWORD" >> "$GITHUB_ENV"
           rm -f "$CERT_FILE"
 
       # ── Codesign app bundle ──────────────────────────────────────

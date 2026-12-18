@@ -3,56 +3,6 @@ import MetalKit
 import CoreImage
 import AVFoundation
 
-// MARK: - Uniforms (must match Metal struct layout)
-
-struct Uniforms {
-    var viewportSize: SIMD2<Float> = .zero
-    var sliderPosition: Float = 0.5
-    var zoom: Float = 1.0
-    var panOffset: SIMD2<Float> = .zero
-    var mediaAspect: SIMD2<Float> = SIMD2<Float>(16.0 / 9.0, 1.0)
-    var viewAspect: SIMD2<Float> = SIMD2<Float>(16.0 / 9.0, 1.0)
-    var mediaSizeA: SIMD2<Float> = SIMD2<Float>(1920, 1080)
-    var mediaSizeB: SIMD2<Float> = SIMD2<Float>(1920, 1080)
-    var hasMediaA: Int32 = 0
-    var hasMediaB: Int32 = 0
-    var showSlider: Int32 = 1
-    var displayMode: Int32 = 0      // 0=split, 1=blink, 2=error
-    var errorMetric: Int32 = 0      // 0..4
-    var tonemapMode: Int32 = 0      // see TonemapMode enum
-    var exposure: Float = 0.0
-    var gamma: Float = 2.2
-    var dropHighlight: Int32 = -1   // -1=none, 0=left, 1=right
-    var pixelInspect: Int32 = 1     // 0=off, 1=auto (grid+values when zoomed in)
-    var highlightCount: Int32 = 0   // analyzer rects passed in `highlights`
-    var highlightMode: Int32 = 0    // 0=off, 1=outline, 2=dim+outline, 3=focus
-    var highlightFocus: Int32 = -1  // index of currently-focused rect, or -1
-    var highlightTintR: Float = 1.0
-    var highlightTintG: Float = 0.8
-    var highlightTintB: Float = 0.2
-    // Reinhard extended whitepoint.
-    var reinhardWhitepoint: Float = 4.0
-    // Hable piecewise knots — CPU-precomputed from user params each time
-    // any slider moves. The shader treats these as constants per draw.
-    var pwX0: Float = 0.25
-    var pwX1: Float = 0.75
-    var pwToeLnA: Float = 0
-    var pwToeB: Float = 1
-    var pwMidOffsetX: Float = 0
-    var pwMidLnA: Float = 0
-    var pwMidB: Float = 1
-    var pwShOffsetX: Float = 1
-    var pwShOffsetY: Float = 1
-    var pwShLnA: Float = 0
-    var pwShB: Float = 1
-    var pwInvScale: Float = 1.0
-    var blinkSide: Int32 = -1    // -1=off, 0=show A full-frame, 1=show B full-frame
-    var channelMode: Int32 = 0   // 0=RGB, 1=R, 2=G, 3=B, 4=A, 5=Luma
-    var clipWarn: Int32 = 0      // 0=off, 1=highlight display clip (black/white)
-    var gamutWarn: Int32 = 0     // 0=off, 1=highlight out-of-gamut (negative linear)
-    var _pad0: Float = 0
-}
-
 /// Max analyzer rects we'll pass to the shader in one frame. Anything past
 /// this cap is culled by score. The cap is small on purpose — beyond ~32 the
 /// outlines start to merge visually anyway, and the per-fragment loop in the
@@ -209,9 +159,9 @@ class ComparisonMTKView: MTKView {
         guard let engine else { return }
         let loc = convert(event.locationInWindow, from: nil)
         let normX = loc.x / bounds.width
-        let sliderX = engine.sliderPosition
+        let sliderX = engine.activeDivider
 
-        if engine.hasMediaA && engine.hasMediaB && engine.displayMode == .split && abs(normX - sliderX) < 0.025 {
+        if engine.canDivide && abs(normX - sliderX) < 0.025 {
             isDraggingSlider = true
             NSCursor.resizeLeftRight.set()
         } else {
@@ -227,7 +177,7 @@ class ComparisonMTKView: MTKView {
 
         if isDraggingSlider {
             let newPos = max(0.01, min(0.99, loc.x / bounds.width))
-            Task { @MainActor in engine.sliderPosition = newPos }
+            engine.activeDivider = newPos
         } else if isDraggingPan {
             let fitted = engine.fittedMediaSize(in: bounds.size)
             let dx = (loc.x - lastMousePoint.x) / fitted.width
@@ -284,12 +234,12 @@ class ComparisonMTKView: MTKView {
     }
 
     private func updateCursorForPosition(_ loc: CGPoint) {
-        guard let engine, engine.hasMediaA && engine.hasMediaB else {
+        guard let engine else {
             NSCursor.arrow.set()
             return
         }
         let normX = loc.x / bounds.width
-        if engine.displayMode == .split && abs(normX - engine.sliderPosition) < 0.025 {
+        if engine.canDivide && abs(normX - engine.activeDivider) < 0.025 {
             NSCursor.resizeLeftRight.set()
             isOpenHandCursor = false
         } else if engine.zoom > 1.05 {
@@ -349,6 +299,9 @@ extension MetalComparisonView {
             // Create render pipeline
             do {
                 let library = try device.makeLibrary(source: metalShaderSource, options: nil)
+                if let fn = library.makeFunction(name: "measureFrame") {
+                    scopePipeline = try device.makeComputePipelineState(function: fn)
+                }
                 let desc = MTLRenderPipelineDescriptor()
                 desc.vertexFunction = library.makeFunction(name: "vertexMain")
                 desc.fragmentFunction = library.makeFunction(name: "fragmentMain")
@@ -406,6 +359,47 @@ extension MetalComparisonView {
             let result = frame.transformed(by: flip.concatenating(transform).concatenating(flip))
             return result.transformed(by: CGAffineTransform(translationX: -result.extent.minX,
                                                             y: -result.extent.minY))
+        }
+
+        private var scopePipeline: MTLComputePipelineState?
+        private var needsScopes = true
+        private var readingScopes = false
+        private var lastScopes = 0.0
+        private var previous: Uniforms?
+
+        private func updateScopes(_ cb: MTLCommandBuffer, _ u: Uniforms) {
+            guard engine.scopesOpen, let scopePipeline else { needsScopes = true; return }
+            if previous != u { needsScopes = true }
+            guard needsScopes, !readingScopes, CACurrentMediaTime() - lastScopes >= 1.0 / 24 else { return }
+            func make(_ texture: MTLTexture?, _ b: Bool) -> ScopeReadback? {
+                guard let texture, let readback = ScopeReadback(texture: texture, hdr: u.scopeHDR != 0,
+                    output: u.scopeOutput != 0), let encoder = cb.makeComputeCommandEncoder() else { return nil }
+                encoder.setComputePipelineState(scopePipeline)
+                readback.encode(encoder, texture: texture, uniforms: u, sideB: b)
+                encoder.endEncoding()
+                return readback
+            }
+            let a = make(textureA, false), b = make(textureB, true)
+            guard a != nil || b != nil else { return }
+            let generation = engine.mediaGeneration
+            previous = u
+            needsScopes = false
+            readingScopes = true
+            lastScopes = CACurrentMediaTime()
+            cb.addCompletedHandler { [weak self] buffer in
+                let ok = buffer.status == .completed
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    let da = ok ? a?.finish() : nil
+                    let db = ok ? b?.finish() : nil
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.readingScopes = false
+                        guard ok, generation == self.engine.mediaGeneration else { self.needsScopes = true; return }
+                        self.engine.scopeDataA = da
+                        self.engine.scopeDataB = db
+                    }
+                }
+            }
         }
 
         private func performDraw(in view: MTKView) {
@@ -489,7 +483,7 @@ extension MetalComparisonView {
             // the playing/scrubbing/no-media guards.
             if newFrameA || newFrameB {
                 engine.triggerAutoAnalysisIfNeeded()
-                engine.triggerScopesIfNeeded()
+                needsScopes = true
             }
 
             // Gather analyzer highlight rects (already in tc-space). The
@@ -505,7 +499,7 @@ extension MetalComparisonView {
             let ar = engine.referenceAspectRatio
             var uniforms = Uniforms(
                 viewportSize: SIMD2<Float>(Float(drawableSize.width), Float(drawableSize.height)),
-                sliderPosition: Float(engine.sliderPosition),
+                sliderPosition: Float(engine.activeDivider),
                 zoom: Float(engine.zoom),
                 panOffset: SIMD2<Float>(Float(engine.panOffset.x), Float(engine.panOffset.y)),
                 mediaAspect: SIMD2<Float>(Float(ar), 1.0),
@@ -516,7 +510,7 @@ extension MetalComparisonView {
                                          Float(max(1, engine.mediaSizeB.height))),
                 hasMediaA: engine.hasMediaA ? 1 : 0,
                 hasMediaB: engine.hasMediaB ? 1 : 0,
-                showSlider: (engine.displayMode == .split && engine.hasMediaA && engine.hasMediaB) ? 1 : 0,
+                showSlider: engine.canDivide ? 1 : 0,
                 displayMode: Int32(engine.displayMode.rawValue),
                 errorMetric: Int32(engine.errorMetric.rawValue),
                 tonemapMode: Int32(engine.tonemapMode.rawValue),
@@ -550,8 +544,23 @@ extension MetalComparisonView {
                 channelMode: Int32(engine.channelMode.rawValue),
                 clipWarn: engine.clipWarning ? 1 : 0,
                 gamutWarn: engine.gamutWarning ? 1 : 0,
-                _pad0: 0
+                hdrView: engine.hdrOpen ? Int32(engine.hdr.view.rawValue) : 0,
+                targetSpace: Int32(engine.hdr.gamut.rawValue),
+                hdrMap: engine.hdrOpen && engine.hdr.mapOutput ? 1 : 0,
+                scopeHDR: engine.scopeHDR ? 1 : 0,
+                scopeOutput: engine.scopeOutput ? 1 : 0,
+                scaleA: Float(engine.signalA.scale(engine.hdr)),
+                scaleB: Float(engine.signalB.scale(engine.hdr)),
+                peak: Float(engine.hdr.peak), diffuse: Float(engine.hdr.white),
+                blackFloor: Float(engine.hdr.floor), rolloff: Float(engine.hdr.rolloff),
+                divider: engine.diagnosticSplit ? Float(engine.hdr.divider) : -1
             )
+
+            if engine.diagnosticSplit {
+                // Both halves inspect the same source, regardless of the previous A/B split.
+                uniforms.blinkSide = engine.diagnosticSide == .b ? 1 : 0
+            }
+            updateScopes(cb, uniforms)
 
             // Render comparison
             let encoder = cb.makeRenderCommandEncoder(descriptor: rpd)!

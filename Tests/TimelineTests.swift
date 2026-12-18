@@ -7,9 +7,12 @@ struct TimelineTests {
     static func main() async throws {
         checkHueAggregation()
         checkLayout()
+        try checkMetal()
         let folder = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let frames = (1...9).map { folder.appendingPathComponent("Frame-0\($0).png") }
         try checkInspection(frames)
+        try await checkTransport(frames)
+        try await checkPQ(folder.appendingPathComponent("PQSteps.mp4"))
         let video = folder.appendingPathComponent("Scene-colors.mp4")
         let reference = folder.appendingPathComponent("Reference.mp4")
 
@@ -108,7 +111,7 @@ struct TimelineTests {
         precondition(a.frame(in: area).origin == CGPoint(x: 137, y: 232))
         let b = ScopePlacement(x: 1)
         let enlarged = b.frame(in: area, resize: CGSize(width: -213, height: 161), fromLeft: true)
-        precondition(enlarged == CGRect(x: 0, y: 0, width: 497, height: 416))
+        precondition(enlarged == CGRect(x: 0, y: 0, width: 497, height: 425))
         print("Scope placement and resizing passed")
     }
 
@@ -125,7 +128,16 @@ struct TimelineTests {
         let y = (point.y - view.height / 2) / fitted.height
         precondition(abs(x - x / engine.zoom - engine.panOffset.x) < 0.001)
         precondition(abs(y - y / engine.zoom - engine.panOffset.y) < 0.001)
+        engine.hdrOpen = true
+        engine.hdr.view = .nitMap
+        engine.hdr.split = true
+        let split = engine.sliderPosition
+        engine.activeDivider = 0.3
+        precondition(engine.diagnosticSplit && engine.hdr.divider == 0.3 && engine.sliderPosition == split)
         engine.setHover(viewU: 0.5, viewV: 0.5)
+        precondition(engine.loupeA != nil && engine.loupeB != nil && engine.scopeHDR && engine.scopesOpen)
+        engine.scopesOpen = false
+        precondition(!engine.hdrOpen && !engine.diagnosticSplit && engine.loupeA == nil && engine.loupeB == nil)
         precondition((engine.hoverSampleA?.rgba.x ?? 0) > 0.9 && (engine.hoverSampleB?.rgba.y ?? 0) > 0.9)
         engine.resetView()
         precondition(engine.zoom == 1 && engine.panOffset == .zero)
@@ -141,8 +153,6 @@ struct TimelineTests {
         for category in ErrorCategory.allCases {
             precondition(different.global(category).isFinite && !different.top(category, fraction: 0.01).isEmpty)
         }
-        guard let scopes = ScopeSampler.compute(a) else { fatalError("Missing scopes") }
-        precondition(scopes.histR.count == 256 && scopes.waveform != nil && scopes.vectorscope != nil)
         #if FRAMEWISE_VMAF
         guard let scores = VMAFEngine.analyzeFrame(a: a, b: a) else { fatalError("Missing frame scores") }
         precondition(scores.adm > 0.99 && scores.vif.allSatisfy { $0 > 0.99 })

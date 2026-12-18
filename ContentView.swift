@@ -74,8 +74,6 @@ struct ContentView: View {
     @StateObject private var engine = MediaEngine()
     @State private var frameInput: String = ""
     @State private var showHelp = false
-    @State private var scopeLayout = ScopeLayout()
-    @SceneStorage("scopeLayout.v2") private var savedLayout = Data()
     @State private var dockHeight: CGFloat = 160
     @State private var hostWindow: NSWindow?
 
@@ -83,43 +81,17 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ZStack {
-                MetalComparisonView(engine: engine)
-
-                if engine.hasMediaA || engine.hasMediaB {
-                    VStack {
-                        HStack(spacing: engine.blinkActive ? 100 : 12) {
-                            mediaLabel(.a, name: engine.mediaNameA)
-                            Spacer(minLength: 0)
-                            mediaLabel(.b, name: engine.mediaNameB)
-                        }
-                        .padding(14)
-                        Spacer()
-                    }
-                } else {
-                    emptyStateView
-                }
-
-                // Blink: center-top badge naming the side currently shown.
-                if engine.blinkActive {
-                    VStack {
-                        blinkBadge.padding(.top, 10)
-                        Spacer()
-                    }
-                    .frame(maxWidth: .infinity)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-                }
-
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay {
-                if engine.hasMediaA || engine.hasMediaB { inspectionOverlay }
-            }
-
+            ViewerSplit(engine: engine) { viewer }
             if engine.hasMediaA || engine.hasMediaB { controlsBar }
         }
         .frame(minWidth: 640, minHeight: 520)
+        .overlay(alignment: .leading) {
+            if engine.jogOpen && engine.hasTimeline {
+                JogWheel(engine: engine).padding(.leading, 14)
+                    .transition(.scale(scale: 0.94).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: engine.jogOpen)
         .overlay { if showHelp { helpOverlay } }
         .alert("Unable to load media", isPresented: Binding(
             get: { engine.loadError != nil },
@@ -143,12 +115,6 @@ struct ContentView: View {
         // Finder, the Dock, or `open` reach the front-most window.
         .onAppear {
             URLRouter.shared.register(engine: engine)
-            if let restored = try? JSONDecoder().decode(ScopeLayout.self, from: savedLayout) {
-                scopeLayout = restored
-            }
-        }
-        .onChange(of: scopeLayout) {
-            savedLayout = (try? JSONEncoder().encode(scopeLayout)) ?? Data()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
             if let win = note.object as? NSWindow, win === hostWindow {
@@ -213,7 +179,20 @@ struct ContentView: View {
         .onKeyPress("c") { engine.cycleChannel(); return .handled }
         .onKeyPress("i") { engine.setLoopIn(); return .handled }
         .onKeyPress("o") { engine.setLoopOut(); return .handled }
-        .onKeyPress("l") { engine.toggleLoop(); return .handled }
+        .onKeyPress(keys: ["j"], phases: .down) { _ in engine.shuttleKey(-1); return .handled }
+        .onKeyPress("k") { engine.pause(); return .handled }
+        .onKeyPress(keys: ["l", "L"], phases: .down) { key in
+            if key.modifiers.contains(.shift) { engine.toggleLoop() } else { engine.shuttleKey(1) }
+            return .handled
+        }
+        .onKeyPress("g") {
+            if engine.hasTimeline { engine.jogOpen.toggle() }
+            return .handled
+        }
+        .onKeyPress("h") {
+            if engine.hasMediaA || engine.hasMediaB { engine.hdrOpen.toggle() }
+            return .handled
+        }
         .onKeyPress("s") { engine.toggleScopes(); return .handled }
         .onKeyPress("t") {
             if engine.hasMediaA && engine.hasMediaB && engine.hasTimeline { engine.toggleTemporal() }
@@ -230,8 +209,45 @@ struct ContentView: View {
         .onKeyPress("?") { showHelp.toggle(); return .handled }
         .onKeyPress(.escape) {
             if showHelp { showHelp = false; return .handled }
+            if engine.jogOpen { engine.jogOpen = false; return .handled }
             if engine.displayMode == .blink { engine.displayMode = .split; return .handled }
             return .ignored
+        }
+    }
+
+    private var viewer: some View {
+        ZStack {
+            MetalComparisonView(engine: engine)
+
+            if engine.hasMediaA || engine.hasMediaB {
+                VStack {
+                    HStack(spacing: engine.blinkActive ? 100 : 12) {
+                        mediaLabel(.a, name: engine.mediaNameA)
+                        Spacer(minLength: 0)
+                        mediaLabel(.b, name: engine.mediaNameB)
+                    }
+                    .padding(14)
+                    Spacer()
+                }
+            } else {
+                emptyStateView
+            }
+
+            // Blink: center-top badge naming the side currently shown.
+            if engine.blinkActive && !engine.diagnosticSplit {
+                VStack {
+                    blinkBadge.padding(.top, 10)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity)
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
+
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay {
+            if engine.hasMediaA || engine.hasMediaB { inspectionOverlay }
         }
     }
 
@@ -482,10 +498,14 @@ struct ContentView: View {
                         shortcutSection("Channels & Playback", shortcuts: [
                             ("C", "Cycle channel isolation (RGB / R / G / B / A / Luma)"),
                             ("S", "Show or hide scopes"),
-                            ("Move scopes", "Drag the plot or use the up/down button. Drag a corner to resize. ↺ resets both."),
+                            ("Move scopes", "Use the panel menu to dock, float or detach. Double-click a plot to focus it."),
                             ("T", "Error over time — per-frame metric graph"),
                             ("I  /  O", "Set loop in / out point"),
-                            ("L", "Toggle segment loop"),
+                            ("Shift L", "Toggle segment loop"),
+                            ("J  K  L", "Reverse, stop, forward. Repeat to accelerate."),
+                            ("G", "Jog dial and shuttle ring. Hold Shift to jog slowly."),
+                            ("H", "HDR Inspector with A/B pixel loupe"),
+                            ("Timeline", "Use − and + to zoom. Click the scale to reset."),
                             ("Options", "Warnings, speed, B offset, sequence fps, and timeline colors"),
                         ])
 
@@ -569,34 +589,41 @@ struct ContentView: View {
                                 height: proxy.size.height * displayScale)
             let dockOpen = engine.hasMediaA && engine.hasMediaB &&
                 (engine.explorerOpen || (engine.temporalOpen && engine.hasTimeline))
+            let floating = engine.scopesOpen && engine.scopeLocation == .floating
+            let reserved: CGFloat = floating ? 336 : (engine.hdrOpen ? 225 : 130)
+            let analysisHeight = dockOpen ? min(dockHeight, max(80, proxy.size.height - reserved)) : 0
             VStack(spacing: 6) {
                 ZStack(alignment: .bottom) {
-                    if engine.scopesOpen {
-                        ScopeWorkspace(engine: engine, layout: $scopeLayout)
-                            .padding(.top, 56)
-                            .padding(.bottom, proxy.size.width < 1050 ? 62 : 40)
-                    }
-                    if !engine.inShaderTextOverlayActive(viewSize: pixels),
-                       engine.hoverSampleA != nil || engine.hoverSampleB != nil {
-                        pixelReadout
-                            .allowsHitTesting(false)
+                    if !engine.jogOpen, engine.hoverSampleA != nil || engine.hoverSampleB != nil {
+                        if engine.hdrOpen {
+                            HDRProbe(engine: engine).allowsHitTesting(false)
+                        } else if !engine.inShaderTextOverlayActive(viewSize: pixels) {
+                            pixelReadout.allowsHitTesting(false)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 if dockOpen {
-                    ScrollView {
+                    ScrollView([.horizontal, .vertical]) {
                         analysisDock
+                            .frame(width: max(610,proxy.size.width-24))
                             .fixedSize(horizontal: false, vertical: true)
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                                 dockHeight = $0
                             }
                     }
                     .scrollBounceBehavior(.basedOnSize)
-                    .frame(height: min(dockHeight, max(80, proxy.size.height - (engine.scopesOpen ? 258 : 130))))
+                    .frame(height: analysisHeight)
                 }
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 6)
+            if floating {
+                FloatingScopes(engine: engine)
+                    .padding(.horizontal, 12)
+                    .padding(.top, min(56, max(6, proxy.size.height - analysisHeight - 280)))
+                    .padding(.bottom, analysisHeight + 12)
+            }
         }
     }
 
@@ -633,18 +660,21 @@ struct ContentView: View {
                     HStack { transport; Spacer(); viewTools }
                     HStack { comparisonControls; Spacer(); toneControls }
                 }
-                VStack(spacing: 8) {
-                    HStack { transport; Spacer(); viewTools }
+                VStack(spacing: 4) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack { transport; Spacer(); viewTools }
+                        VStack(spacing: 4) { transport; viewTools }
+                    }
                     comparisonControls
                     toneControls
                 }
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
         .controlSurface(radius: 22)
         .padding(.horizontal, 12)
-        .padding(.bottom, 12)
+        .padding(.bottom, 8)
         .padding(.top, 6)
     }
 
@@ -673,7 +703,9 @@ struct ContentView: View {
                     .help("Go to end (End)")
 
                 HStack(spacing: 6) {
-                    Text("Frame").foregroundStyle(.secondary)
+                    if engine.shuttleRate != 0 {
+                        Text(String(format:"%+.2g×",engine.shuttleRate)).foregroundStyle(Theme.accentA)
+                    } else { Text("Frame").foregroundStyle(.secondary) }
                     TextField("Frame number", text: $frameInput,
                               prompt: Text("\(engine.currentFrame)").foregroundColor(Theme.text))
                         .textFieldStyle(.plain)
@@ -703,11 +735,17 @@ struct ContentView: View {
             .buttonStyle(IconButtonStyle())
             .help("Reset view (R)")
 
+            if engine.hasTimeline { JogButton(engine: engine) }
+            Button { engine.hdrOpen.toggle() } label: {
+                Text("HDR").font(.system(size: 11,weight: .bold)).frame(height: 22)
+            }
+            .buttonStyle(GhostButtonStyle(active: engine.hdrOpen))
+            .help("HDR Inspector (H)")
             Button { engine.toggleScopes() } label: {
                 Image(systemName: "waveform").frame(width: 20, height: 22)
             }
             .buttonStyle(GhostButtonStyle(active: engine.scopesOpen))
-            .help("Scopes — histogram / waveform / vectorscope (S)")
+            .help("Video scopes (S)")
 
             if engine.hasMediaA && engine.hasMediaB && engine.hasTimeline {
                 Button { engine.toggleTemporal() } label: {

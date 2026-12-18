@@ -507,17 +507,55 @@ final class MediaEngine: ObservableObject {
     @Published var scopesOpen: Bool = false {
         didSet {
             UserDefaults.standard.set(scopesOpen, forKey: "scopesOpen")
-            if scopesOpen && !oldValue { triggerScopesIfNeeded() }
+            if !scopesOpen { hdrOpen = false }
         }
     }
     @Published var scopeMode: ScopeMode = .histogram {
         didSet { UserDefaults.standard.set(scopeMode.rawValue, forKey: "scopeMode") }
     }
-    @Published private(set) var scopeDataA: ScopeData?
-    @Published private(set) var scopeDataB: ScopeData?
-    private var isComputingScopes = false
-    private var scopesPending = false
-    private var mediaGeneration = 0
+    @Published var scopeDataA: ScopeData?
+    @Published var scopeDataB: ScopeData?
+    @Published var scopeHDR = false
+    @Published var scopeOutput = false
+    @Published var hdrOpen = false {
+        didSet {
+            if hdrOpen {
+                scopesOpen = true
+                scopeHDR = true
+                if displayMode == .error { displayMode = .split }
+            } else {
+                loupeA = nil
+                loupeB = nil
+            }
+        }
+    }
+    @Published var hdr = HDRSettings()
+    @Published var signalA = SignalInfo()
+    @Published var signalB = SignalInfo()
+    @Published var diagnosticSide: MediaSide = .a
+    @Published var loupeA: CGImage?
+    @Published var loupeB: CGImage?
+    @Published var scopeLocation: ScopeLocation = .docked
+    @Published var scopeArrangement: ScopeArrangement = .quad
+    @Published var scopeSource: ScopeSource = .both
+    @Published var scopeGain = 1.0
+    @Published var scopeGrid = 0.4
+    @Published var scopeColor = true
+    @Published var skinLine = true
+    @Published var jogOpen = false
+    @Published var timelineZoom = 1.0
+    @Published private(set) var shuttleRate = 0.0
+    private(set) var mediaGeneration = 0
+    var diagnosticSplit: Bool {
+        hdrOpen && hdr.split && hdr.view != .original && (displayMode != .error || !hasMediaA || !hasMediaB)
+    }
+    var canDivide: Bool { diagnosticSplit || (displayMode == .split && hasMediaA && hasMediaB) }
+    var activeDivider: Double {
+        get { diagnosticSplit ? hdr.divider : sliderPosition }
+        set {
+            if diagnosticSplit { hdr.divider = newValue } else { sliderPosition = newValue }
+        }
+    }
 
     func toggleScopes() { if hasMediaA || hasMediaB { scopesOpen.toggle() } }
 
@@ -617,35 +655,6 @@ final class MediaEngine: ObservableObject {
         }
     }
 
-    /// Recompute scopes for the current frame. Called by the renderer when a new
-    /// frame lands; the in-flight guard naturally throttles during playback so
-    /// work never piles up (frames are simply sampled).
-    func triggerScopesIfNeeded() {
-        guard scopesOpen else { return }
-        // Coalesce updates so pausing mid-computation still shows the last frame.
-        guard !isComputingScopes else { scopesPending = true; return }
-        scopesPending = false
-        let aImg = latestCIImageA, bImg = latestCIImageB
-        guard aImg != nil || bImg != nil else { scopeDataA = nil; scopeDataB = nil; return }
-        isComputingScopes = true
-        let generation = mediaGeneration
-        Task.detached(priority: .utility) { [weak self] in
-            let da = aImg.flatMap { ScopeSampler.compute($0) }
-            let db = bImg.flatMap { ScopeSampler.compute($0) }
-            guard let self else { return }
-            await MainActor.run {
-                self.isComputingScopes = false
-                guard generation == self.mediaGeneration else {
-                    self.triggerScopesIfNeeded()
-                    return
-                }
-                self.scopeDataA = da
-                self.scopeDataB = db
-                if self.scopesPending { self.triggerScopesIfNeeded() }
-            }
-        }
-    }
-
     // MARK: - Blink comparison
     //
     // Shows a single side full-frame and flips A↔B in place — the "blink
@@ -701,7 +710,7 @@ final class MediaEngine: ObservableObject {
     /// the sequence ticker reads it directly.
     @Published var playbackSpeed: PlaybackSpeed = .full {
         didSet {
-            guard isPlaying else { return }
+            guard isPlaying, shuttleRate == 0 else { return }
             if clockPlayer == nil { startSequenceTicker() }
             applyRates()
         }
@@ -1070,7 +1079,9 @@ final class MediaEngine: ObservableObject {
             mediaKindB = .sequence
             frameRateB = fps
         }
-        loadSequenceFrameImage(first, side: side)   // uploads frame 0 + sets size
+        loadSequenceFrameImage(first, side: side)
+        if side == .a, let imageA { signalA = SignalInfo(image: imageA, url: first) }
+        if side == .b, let imageB { signalB = SignalInfo(image: imageB, url: first) }
         recalculateDuration()
     }
 
@@ -1118,10 +1129,12 @@ final class MediaEngine: ObservableObject {
         stopSequenceTicker()
         seqAnchorWall = CACurrentMediaTime()
         seqAnchorTime = currentTime
-        seqTicker = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+        let ticker = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in self.sequenceTick() }
         }
+        seqTicker = ticker
+        RunLoop.main.add(ticker, forMode: .common)
     }
 
     private func stopSequenceTicker() {
@@ -1130,7 +1143,12 @@ final class MediaEngine: ObservableObject {
     }
 
     private func sequenceTick() {
-        guard isPlaying, clockPlayer == nil else { return }
+        guard isPlaying else { return }
+        if shuttleRate != 0 {
+            tickShuttle(at: CACurrentMediaTime())
+            return
+        }
+        guard clockPlayer == nil else { return }
         let now = CACurrentMediaTime()
         let t = seqAnchorTime + (now - seqAnchorWall) * playbackSpeed.rawValue
 
@@ -1196,6 +1214,7 @@ final class MediaEngine: ObservableObject {
         clearAnalysis()
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let playerItem = AVPlayerItem(asset: asset)
+        if side == .a { signalA = SignalInfo() } else { signalB = SignalInfo() }
 
         // Request native pixel format with Metal compatibility
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
@@ -1247,6 +1266,8 @@ final class MediaEngine: ObservableObject {
                 let size = try await track.load(.naturalSize)
                 let transform = try await track.load(.preferredTransform)
                 let fps = try await track.load(.nominalFrameRate)
+                let format = try? await track.load(.formatDescriptions).first
+                let signal = format.map { SignalInfo($0) } ?? SignalInfo()
                 let seconds = try await asset.load(.duration).seconds
                 guard seconds.isFinite, seconds > 0 else { throw CocoaError(.fileReadCorruptFile) }
                 // A newer load may have replaced this side during any await.
@@ -1257,11 +1278,13 @@ final class MediaEngine: ObservableObject {
                 let source = TimelineSource(media: .video(url), duration: seconds, fps: max(1, Double(fps)))
                 switch side {
                 case .a:
+                    self.signalA = signal
                     self.videoTransformA = transform
                     self.timelineA = source
                     self.frameRateA = source.fps
                     self.mediaSizeA = finalSize
                 case .b:
+                    self.signalB = signal
                     self.videoTransformB = transform
                     self.timelineB = source
                     self.frameRateB = source.fps
@@ -1298,6 +1321,8 @@ final class MediaEngine: ObservableObject {
         let size = CGSize(width: image.extent.width, height: image.extent.height)
         guard size.width > 0, size.height > 0 else { return }
         clearAnalysis()
+        let signal = SignalInfo(image: raw, url: url)
+        if side == .a { signalA = signal } else { signalB = signal }
 
         switch side {
         case .a:
@@ -1343,6 +1368,10 @@ final class MediaEngine: ObservableObject {
         let inside = viewU >= 0 && viewU < 1 && viewV >= 0 && viewV < 1
         guard inside else { clearHover(); return }
 
+        if hdrOpen {
+            loupeA = latestCIImageA.flatMap { loupe($0, viewU, viewV) }
+            loupeB = latestCIImageB.flatMap { loupe($0, viewU, viewV) }
+        }
         if let img = latestCIImageA {
             hoverSampleA = sample(image: img, size: mediaSizeA, u: viewU, v: viewV,
                                   hasAlpha: kindHasAlpha(.a))
@@ -1357,7 +1386,16 @@ final class MediaEngine: ObservableObject {
         }
     }
 
+    private func loupe(_ image: CIImage, _ u: Double, _ v: Double) -> CGImage? {
+        let r = image.extent
+        let box = CGRect(x: r.minX + floor(u*r.width)-5, y: r.minY + floor(v*r.height)-5, width: 11, height: 11)
+        return sampleContext.createCGImage(image.clampedToExtent(), from: box, format: .RGBA8,
+                                           colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+    }
+
     func clearHover() {
+        if loupeA != nil { loupeA = nil }
+        if loupeB != nil { loupeB = nil }
         if hoverSampleA != nil { hoverSampleA = nil }
         if hoverSampleB != nil { hoverSampleB = nil }
     }
@@ -1405,11 +1443,15 @@ final class MediaEngine: ObservableObject {
     }
 
     private func recalculateDuration() {
+        if !hasMediaA { diagnosticSide = .b }
+        if !hasMediaB { diagnosticSide = .a }
+        if !hasMediaA && !hasMediaB { hdrOpen = false; scopesOpen = false }
         duration = timelineSource?.duration ?? 0
         stopSequenceTicker()
         setupTimeObserver()
         if loopEnd > duration { clearLoop() }
         if duration == 0 {
+            jogOpen = false
             currentTime = 0
             updateTimelineState()
             pause()
@@ -1428,6 +1470,7 @@ final class MediaEngine: ObservableObject {
     }
 
     func play() {
+        if shuttleRate != 0 { pause() }
         guard duration > 0 else { return }
         if loopEnabled && hasLoopRegion && currentTime >= loopEnd - 1e-3 {
             seek(to: CMTime(seconds: loopStart, preferredTimescale: 9000))
@@ -1440,10 +1483,58 @@ final class MediaEngine: ObservableObject {
     }
 
     func pause() {
+        let settle = shuttleRate != 0
+        shuttleRate = 0
         playerA?.rate = 0
         playerB?.rate = 0
         stopSequenceTicker()
         isPlaying = false
+        if settle { seekToFrame(currentFrame) }
+    }
+
+    /// The shuttle uses one wall clock for both sources. A negative AVPlayer
+    /// rate is not available on all codecs or on image sequences.
+    func shuttle(_ rate: Double) {
+        guard duration > 0, rate.isFinite else { return }
+        guard abs(rate) >= 0.05 else { pause(); return }
+        let next = min(50, max(-50, rate))
+        if shuttleRate != 0 {
+            // Preserve fractional frames between pointer events, even when
+            // dragging more frequently than the playback timer fires.
+            let now = CACurrentMediaTime()
+            seqAnchorTime += (now - seqAnchorWall) * shuttleRate
+            seqAnchorWall = now
+            shuttleRate = next
+            return
+        }
+        pause()
+        shuttleRate = next
+        isPlaying = true
+        startSequenceTicker()
+    }
+
+    func shuttleKey(_ direction: Double) {
+        let next = shuttleRate * direction > 0 ? min(abs(shuttleRate) * 2, 50) : 1
+        shuttle(next * direction)
+    }
+
+    private func tickShuttle(at now: Double) {
+        let time = seqAnchorTime + (now - seqAnchorWall) * shuttleRate
+        let looping = loopEnabled && hasLoopRegion
+        let start = looping ? loopStart : 0, end = looping ? loopEnd : duration
+        if !looping && (time < start || time >= end) {
+            pause()
+            if time < start { seekToStart() } else { seekToEnd() }
+            return
+        }
+        let target = JogMath.wrapped(time, start: start, end: end)
+        let frame = Int(target * timelineFPS)
+        guard frame != currentFrame || currentTime == duration else { return }
+        currentTime = Double(frame) / timelineFPS
+        updateTimelineState()
+        refreshSequenceFrames()
+        let tolerance = CMTime(seconds: abs(shuttleRate) > 2 ? abs(shuttleRate)/60 : 0, preferredTimescale: 600000)
+        seekPlayers(tolerance: tolerance)
     }
 
     func stepForward() {
@@ -1494,13 +1585,17 @@ final class MediaEngine: ObservableObject {
         refreshSequenceFrames()
         if isPlaying { seqAnchorWall = CACurrentMediaTime(); seqAnchorTime = currentTime }
 
+        seekPlayers(tolerance: .zero)
+        if isPlaying && shuttleRate == 0 { applyRates() }
+    }
+
+    private func seekPlayers(tolerance: CMTime) {
         if let playerA, let timing = videoTiming(.a) {
-            playerA.seek(to: timing.frameTime(currentTime), toleranceBefore: .zero, toleranceAfter: .zero)
+            playerA.seek(to: timing.frameTime(currentTime), toleranceBefore: tolerance, toleranceAfter: tolerance)
         }
         if let playerB, let timing = videoTiming(.b) {
-            playerB.seek(to: timing.frameTime(currentTime), toleranceBefore: .zero, toleranceAfter: .zero)
+            playerB.seek(to: timing.frameTime(currentTime), toleranceBefore: tolerance, toleranceAfter: tolerance)
         }
-        if isPlaying { applyRates() }
     }
 
     // MARK: - Zoom & Pan
@@ -1558,7 +1653,7 @@ final class MediaEngine: ObservableObject {
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) {
             [weak self, weak player] time in
             MainActor.assumeIsolated {
-                guard let self, let player, self.clockPlayer === player, self.isPlaying,
+                guard let self, let player, self.clockPlayer === player, self.isPlaying, self.shuttleRate == 0,
                       !self.isScrubbing, time.seconds.isFinite else { return }
                 self.currentTime = min(self.duration, max(0, time.seconds))
                 self.releaseDelayedPlayer()
@@ -1573,7 +1668,7 @@ final class MediaEngine: ObservableObject {
                                                            object: player.currentItem)
             .receive(on: DispatchQueue.main)
             .sink { [weak self, weak player] _ in
-                guard let self, let player, self.clockPlayer === player, self.isPlaying else { return }
+                guard let self, let player, self.clockPlayer === player, self.isPlaying, self.shuttleRate == 0 else { return }
                 if self.loopEnabled, self.hasLoopRegion {
                     self.restartLoop()
                 } else {
@@ -1646,6 +1741,9 @@ final class MediaEngine: ObservableObject {
 
     /// Invalidate all results tied to the previous pair when a side changes.
     func clearAnalysis() {
+        if shuttleRate != 0 { pause() }
+        clearHover()
+        timelineZoom = 1
         abOffsetFrames = 0
         waitingForB = false
         mediaGeneration &+= 1

@@ -20,6 +20,9 @@ A native macOS app for side-by-side video and image comparison with a split-view
 - **Exposure & gamma control** — adjust in both split and error modes, available even with a single video
 - **Shared timeline** — seek through videos and image sequences together, using the longest source as the clock
 - **Color scrubber** — find scene changes by hue, preview a time on hover, and drag to seek
+- **HDR Inspector** — compare luminance, exposure and gamut with a linked pixel loupe and draggable diagnostic overlays
+- **Video scopes** — dock, float or detach five plots with single-source and combined A/B traces
+- **Jog and shuttle** — turn a dial to step frames, scan either direction up to 50× or zoom the color strip down to frame ticks
 - **Frame stepping** — navigate frame by frame with arrow keys
 - **Go to frame** — jump to any frame number directly
 - **Persistent settings** — display mode, error metric, and visualization mode are remembered across sessions
@@ -41,11 +44,25 @@ Right-click the strip or open **Viewing Options** to choose how each sample is r
 
 Framewise builds both versions together from downsampled sRGB previews. It samples up to 1,024 positions in the background, so very short shots in long clips may be missed. Sampling is independent of the viewer’s exposure, tone mapping, and error analysis.
 
-## Placing scopes
+## Jogging and shuttling
 
-Press **S** to show the histogram, waveform, or vectorscope. In Split and Blink, each panel stays in its own half of the viewer. Error mode overlays A and B in a single plot. A single source also gets the full width for positioning.
+Press **G** to open the wheel. The inner dial moves 48 frames per turn, or 12 with **Shift** held. Hold the outer ring to shuttle, moving clockwise from the top for forward playback or counterclockwise for reverse. Release to stop. Use the rate buttons for hands-free playback. Press **J** or **L** repeatedly to increase reverse or forward speed up to 50×. **K** stops. **Shift-L** toggles the loop between **I** and **O**.
 
-Drag the grip or plot to move a scope, or click the up or down arrow to move it to the opposite edge. Drag the diagonal arrow to resize it. The circular arrow resets all scope positions and sizes in this window. Opening the explorer or temporal graph temporarily reduces the space available to the scopes.
+Use the minus and plus buttons beside the color strip to zoom around the playhead. The middle button restores the full timeline. At high zoom, ticks mark individual frames. The timeline uses the nominal frame rate for variable-rate video. Fast shuttling can skip preview frames depending on the decoder.
+
+## Video scopes
+
+Press **S** to open a resizable dock beside the viewer. Use the panel menu to float the scopes over the picture or move them to a separate window on another display. Drag the floating panel by its top grip and resize from the lower right. Closing the separate window returns the scopes to the dock.
+
+Choose **Quad**, **Single**, or **Stack** and double-click a plot to focus or restore it. Quad combines the RGB parade, waveform, histogram and either the vectorscope or the CIE 1931 xy diagram. The diagram outlines Rec.709, Display P3 and Rec.2020. Select A or B to see individual traces, or A+B to compare sources by color. The sliders button controls gain, grid intensity, trace color and the skin-tone guide.
+
+**Source** analyzes the decoded image. **Output** measures each side after exposure, tone mapping and channel selection, before overlays. **IRE** uses a normalized 0–100 scale derived from the sRGB-encoded working image. **Nits** uses a logarithmic 0–10,000 scale for the waveform, parade and histogram. The plots sample large frames for responsiveness. Minimum, average and peak luminance use every pixel of each analyzed frame.
+
+## HDR Inspector
+
+Press **H** to see frame statistics and the nit scale. Choose **Nit map**, **Clipping**, **Gamut** or **False color**. Enable **50/50**, choose a side and drag the divider to compare its original image with the overlay. Hover over the picture with the jog wheel closed to inspect both source pixels and compare luminance and stops. Overlay and loupe readings always refer to the source.
+
+Expand **Reference & tone mapping** for signal metadata, peak, diffuse white, black floor and highlight rolloff. Tagged PQ media uses a calibrated Core Image conversion. Relative inputs including HLG and linear EXR use the chosen reference white, initially 203 nits at linear 1.0. A tilde marks estimates. PQ values are derived from decoded luminance. Output estimates describe the rendering pipeline before the display applies its own limits.
 
 ## Display Modes
 
@@ -158,7 +175,10 @@ tile and surface a white focus outline.
 | Toggle scopes | `S` |
 | Toggle error over time | `T` |
 | Set loop in / out | `I` / `O` |
-| Toggle loop | `L` |
+| Toggle loop | `Shift-L` |
+| Toggle HDR Inspector | `H` |
+| Toggle jog wheel | `G` |
+| Reverse / stop / forward | `J` / `K` / `L` |
 | Toggle error exploration | `X` |
 | Show keyboard shortcuts | `?` |
 
@@ -177,7 +197,7 @@ open "Framewise.app"
 
 The build script compiles Swift sources, generates the app icon from `App Exports/`, and creates a signed `.app` bundle.
 
-Run `Tests/run-timeline.sh` to check color aggregation, scene changes, seeking, and media replacement using generated fixtures. The tests require ffmpeg with libx264. After a build with libvmaf, run `FRAMEWISE_VMAF=1 Tests/run-timeline.sh` to include perceptual metrics.
+Run `Tests/run-timeline.sh` to check the Metal scopes and overlays, transport, color strip, media replacement and analysis using generated fixtures. The tests require Metal and ffmpeg with libx264. With libx265 they also check a 10-bit PQ pattern and its mastering metadata. After a build with libvmaf, run `FRAMEWISE_VMAF=1 Tests/run-timeline.sh` to include perceptual metrics.
 
 ### Code-signed build
 
@@ -249,6 +269,10 @@ git push origin v1.0.0
 |------|---------|
 | `FramewiseApp.swift` | App entry point |
 | `ColorTimeline.swift` | Background color sampling, dominant hue and RGB means, interactive scrubber |
+| `JogControl.swift` | Jog wheel, shuttle controls and timeline zoom calculations |
+| `Scopes.swift` | Inspector, scope layouts, plots and loupe |
+| `HDRAnalysis.swift` | Signal metadata, PQ calibration and Metal scope readback |
+| `SpectrumLocus.swift` | Sampled spectral boundary for the chromaticity diagram |
 | `ContentView.swift` | SwiftUI UI layout, controls, and help overlay |
 | `MediaEngine.swift` | Per-side media state (videos via AVPlayer, images via CIImage), playback synchronization, hover-sample readback, persisted settings, error-exploration state |
 | `MetalComparisonView.swift` | Metal rendering pipeline, CIImage color management, drag-and-drop |
@@ -261,3 +285,5 @@ The rendering pipeline uses **CIImage** for color-managed pixel buffer conversio
 ## License
 
 MIT
+
+The data in `SpectrumLocus.swift` is a subset of [CIE 1931 chromaticity coordinates of spectrum loci, 2 degree observer](https://doi.org/10.25039/CIE.DS.mifmy4x4), International Commission on Illumination (CIE), Vienna, 2019. The xy coordinates were sampled every 5 nm from 360 to 705 nm. This data subset is shared under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
