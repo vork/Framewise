@@ -5,6 +5,26 @@ All notable changes to Framewise are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-18
+
+### Added
+- Added an HDR Inspector (`H`) with a 0–10,000 nit map, clipping and gamut warnings, false color, and a draggable split between the original and its overlay.
+- Added a linked A/B loupe with linear RGB, luminance, estimated PQ codes, gamut and exposure differences in stops.
+- Added live minimum, average and peak luminance, available mastering metadata, and controls for reference white, diffuse white, peak brightness, black floor and highlight rolloff.
+- Added an RGB parade and a CIE 1931 diagram with Rec.709, Display P3 and Rec.2020 boundaries.
+- Added single, quad and stacked scope layouts with double-click focus, separate or combined A/B traces, adjustable gain and grids, and a skin-tone guide.
+- Added a jog wheel (`G`) with Shift for fine stepping, an outer shuttle ring for speeds up to 50× in either direction, and `J` / `K` / `L` transport shortcuts.
+- Added timeline zoom with individual frame ticks and frame numbers on hover.
+
+### Changed
+- Moved the scopes (`S`) into a resizable Liquid Glass dock with options to float over the viewer or detach into a separate window.
+- Added a choice of source or tone-mapped output and IRE or logarithmic nit scales for the waveform, parade and histogram.
+- Moved the loop toggle from `L` to `Shift-L` to make room for forward shuttling.
+
+### Fixed
+- Preserved differences between HDR highlights that previously appeared together at the top of the scopes.
+- Kept floating scopes clear of the analysis panels and reduced control height in narrow windows.
+
 ## [0.8.0] - 2026-12-14
 
 ### Added
